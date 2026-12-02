@@ -66,12 +66,12 @@ Spaltenerkennung (`column_role`) anpassen.
 Ein Lauf ersetzt nur die Zeilen der geladenen Bezirke. Die VPS-DB hat kein `emc.address`; mit `--vps` läuft die
 Adresszuordnung deshalb gegen die lokale DB (gleiche Gebäude-IDs).
 
-Stand 02.12.2026 geladen (lokal und VPS):
+Stand 02.12.2026: alle 12 Bezirke geladen (lokal und VPS), zusammen rund 14.600 Zeilen. Stand je Bezirk, Abgleich
+mit der Senatsübersicht und offene Punkte: [PRUEFNOTIZEN_bezirke_energie.md](PRUEFNOTIZEN_bezirke_energie.md).
 
-| Bezirk | Jahre | Quelle | Abgleich Senat |
-|---|---|---|---|
-| Pankow | 2018–2024 | PDF 2018–2020, XLSX 2021–2024 | 2021–2023 exakt |
-| Charlottenburg-Wilmersdorf | 2017, 2020–2023 | PDF | 2021/2022 exakt, 2023 Wärme −3,1 % |
+Lesetechnik PDF: je Seite die Lesart mit den meisten Messwerten – Tabelle mit Linien, bei zerstückelten Tabellen
+Spaltengrenzen der Kopfzeilen-Seite mit textbasierten Zeilen (Mitte), sonst reine Textausrichtung (Treptow-Köpenick
+ab 2023). Kopfzeilen über bis zu 4 Zeilen inkl. verbundener Zellen (PDF: None, CSV/Excel: leer).
 
 Grenzen:
 * Wärme ist so übernommen, wie der Bezirk sie veröffentlicht; ob witterungsbereinigt, steht nur fest, wenn die

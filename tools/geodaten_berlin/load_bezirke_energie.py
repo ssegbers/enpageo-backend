@@ -84,9 +84,17 @@ EXTRA_DOCS = {
         *[PANKOW_DOCS + f"ba_pa_jahresbericht_gesamtenergieverbrauch_{y}.xlsx" for y in range(2021, 2025)],
     ],
     "Charlottenburg-Wilmersdorf": [CW_FM + "immobilien/bacw-energieverbrauchsuebersicht-2017.pdf"],
+    "Friedrichshain-Kreuzberg": [  # Seite verlinkt nur daten.berlin.de (Bot-Schutz); Dateien liegen auf berlin.de
+        f"/ba-friedrichshain-kreuzberg/service/daten/zahlen-und-fakten/{n}" for n in (
+            "190121_verbrauchsveroeffentlichung_bafk_berichtsjahr-2017.xlsx",
+            "191016_verbrauchsveroeffentlichung_bafk_berichtsjahr-2018.xlsx",
+            "201112_verbrauchsveroffentlichung_bafk_berichtsjahr-2019.xlsx")],
+    "Reinickendorf": [  # Werte je Liegenschaft nur in der Excel-Anlage zum Energiebericht (PDFs = Bezirkssummen)
+        "/ba-reinickendorf/politik-und-verwaltung/bezirksamt/bildung-sport-kultur-und-fm/"
+        "bezirksamt_reinickendorf_anlage_energiebericht_2018-2024.xlsx"],
 }
 # Excel-Blätter je Bezirk (Regex auf den Blattnamen); sonst alle Blätter
-SHEETS = {"Pankow": r"^Verbrauchs"}
+SHEETS = {"Pankow": r"^Verbrauchs", "Reinickendorf": r"^Aufteilung_Liegenschaften$"}
 
 DOC_INCLUDE = re.compile(r"verbrauch|verbrb|waerme.?strom|wpme|energiedaten|veroeffentlichung", re.I)
 DOC_EXCLUDE = re.compile(r"energiebericht|sanierungsfahrplan|sfp|snf|startbilanz|gedeva|anlage", re.I)
@@ -250,16 +258,54 @@ def discover(district: str, page_url: str, cache: Path, refresh: bool) -> list[D
 
 # ---------------------------------------------------------------- Tabellen lesen
 
+def _data_cells(tables: list) -> int:
+    return sum(1 for t in tables for r in t for v in r if is_data_cell(v))
+
+
+def read_pdf_tables(path: Path) -> list[list[list]]:
+    """Je Seite die beste von drei Lesarten (nach Zahl der Messwerte):
+    1. Tabellen mit Linien (pdfplumber-Standard),
+    2. Spaltengrenzen aus der breitesten Linien-Tabelle (auch der Vorseite), Zeilen nach Text
+       (für PDFs, deren Zellen als Einzelstücke erkannt werden, z. B. Mitte),
+    3. reine Textausrichtung (Tabellen ganz ohne Linien)."""
+    tables, vlines, header_from_page = [], None, False
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages:
+            options = []
+            lattice = page.find_tables()
+            options.append([t.extract() for t in lattice])
+            wide = max(lattice, key=lambda t: len(t.columns), default=None)
+            header_rows = []
+            if wide is not None and len(wide.columns) >= 5:
+                xs = sorted({round(c[0], 1) for c in wide.cells} | {round(c[2], 1) for c in wide.cells})
+                rows = wide.extract()
+                hdr = find_header(rows)
+                if hdr:  # Spaltengrenzen der Seite mit Kopfzeile gelten für die Folgeseiten
+                    header_rows, vlines, header_from_page = rows[:hdr[0] + 1], xs, True
+                elif vlines is None:
+                    vlines = xs
+            fragmented = any(max((len(r) for r in t), default=0) <= 2 and _data_cells([t]) for t in options[0])
+            no_wide = wide is None or len(wide.columns) < 5
+            if vlines and (fragmented or (no_wide and header_from_page)):
+                alt = page.extract_tables({"vertical_strategy": "explicit", "explicit_vertical_lines": vlines,
+                                           "horizontal_strategy": "text"})
+                if header_rows:  # Kopf aus der Linien-Tabelle (korrekt), Daten aus der Spaltenlesart
+                    merged = []
+                    for t in alt:
+                        first = next((k for k, r in enumerate(t) if sum(is_data_cell(v) for v in r) >= 2), len(t))
+                        merged.append(header_rows + t[first:] if not merged else t[first:])
+                    alt = merged
+                options.append(alt)
+            if len(options) == 1 and (not options[0] or max((len(r) for t in options[0] for r in t), default=0) <= 2):
+                options.append(page.extract_tables({"vertical_strategy": "text", "horizontal_strategy": "text"}))
+            best = max(options, key=_data_cells)
+            tables += best
+    return tables
+
+
 def read_tables(path: Path, fmt: str, sheet_re: str | None) -> list[list[list]]:
     if fmt == "pdf":
-        tables = []
-        with pdfplumber.open(path) as pdf:
-            for page in pdf.pages:
-                found = page.extract_tables()
-                if not found:  # Tabellen ohne Linien
-                    found = page.extract_tables({"vertical_strategy": "text", "horizontal_strategy": "text"})
-                tables += found
-        return tables
+        return read_pdf_tables(path)
     if fmt == "xlsx":
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         return [[list(r) for r in ws.iter_rows(values_only=True)] for ws in wb.worksheets
@@ -271,12 +317,11 @@ def read_tables(path: Path, fmt: str, sheet_re: str | None) -> list[list[list]]:
                 if not sheet_re or re.search(sheet_re, ws.name)]
     if fmt == "csv":
         raw = path.read_bytes()
-        for enc in ("utf-8-sig", "cp1252"):
-            try:
-                text = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:  # Windows (cp1252) oder DOS (cp850): die mit mehr deutschen Umlauten gewinnt
+            cands = [raw.decode(e, errors="replace") for e in ("cp1252", "cp850")]
+            text = max(cands, key=lambda t: sum(t.count(ch) for ch in "äöüÄÖÜß") - 5 * t.count("�"))
         sample = text[:20000]
         delim = max([";", ",", "\t"], key=lambda d: sample.count(d))
         return [list(csv.reader(io.StringIO(text), delimiter=delim))]
@@ -285,6 +330,7 @@ def read_tables(path: Path, fmt: str, sheet_re: str | None) -> list[list[list]]:
 
 CARRIER_WORDS = [  # Reihenfolge wichtig
     ("district_heat_kwh", r"fernw"), ("gas_kwh", r"(?<!fluessig)gas"), ("oil_kwh", r"heizoel|\boel\b|^oel"),
+    ("electricity_for_heat_kwh", r"strom.*(waerme|heiz|wp\b)|waermepumpe"),
     ("electricity_kwh", r"strom"), ("heat_kwh", r"waerme|heiz|heat"), ("total_kwh_reported", r"gesamt|summe"),
 ]
 
@@ -300,7 +346,10 @@ def column_role(label: str) -> tuple[str | None, int | None, float, bool]:
     wb = "witterungsbereinigt" in f
     if not f.strip():
         return None, None, 1.0, False
-    if re.search(r"kosten|euro|€|co2|berichtsjahr|faktor|veraenderung|anteil|flaeche|kwh/m|pro m|je m|%|zaehler", f):
+    if re.search(r"\bngf\b|\bnrf\b|\bbgf\b|grundflaeche|bezugsflaeche|nutzflaeche", f) and not re.search(r"kwh", f):
+        return "floor_area_m2", None, 1.0, False
+    if re.search(r"kosten|euro|€|co2|berichtsjahr|faktor|veraenderung|anteil|flaeche|kwh/m|pro m|je m|%|zaehler"
+                 r"|solar|photovolt|\bpv\b|ertrag|eigenverbrauch|eigenstrom|einspeis|mittelwert|durchschnitt|spezifisch", f):
         return None, None, 1.0, False
     if re.search(r"lfd|^nr\.?$|^nummer$", f.strip()):
         return None, None, 1.0, False
@@ -310,7 +359,7 @@ def column_role(label: str) -> tuple[str | None, int | None, float, bool]:
         return "plz", None, 1.0, False
     if re.search(r"strasse|adresse|anschrift|haus-?nr|standort", f) and not re.search(r"kwh|mwh", f):
         return "address", None, 1.0, False
-    if re.search(r"art der w|medium|versorgungsart|energietraeger|waermeversorgung|heizungsart", f) \
+    if re.search(r"art der w|medium|versorgungsart|energietraeger|waermeversorgung|waerme-? ?versorg|heizungsart|erzeuger", f) \
             and not re.search(r"kwh|mwh|verbrauch", f):
         return "heat_medium", None, 1.0, False
     if re.search(r"liegenschaft|einrichtung|name|objekt|bezeichnung|gebaeude", f) and not re.search(r"kwh|mwh", f):
@@ -337,35 +386,70 @@ def is_data_cell(v) -> bool:
     return bool(re.fullmatch(r"-?[\d .,]*\d", s)) and not re.fullmatch(r"20\d\d", s)
 
 
+def header_labels(rows: list[list], width: int) -> list[str]:
+    """Beschriftung je Spalte aus mehreren Kopfzeilen; verbundene Zellen (None) erben von links, außer in der
+    untersten Zeile."""
+    labels = []
+    for c in range(width):
+        parts = []
+        for r in rows:
+            v = r[c] if c < len(r) else None
+            if not clean(v) and c > 0 and r is not rows[-1]:  # verbundene Zelle (PDF: None, CSV/Excel: leer)
+                k = c - 1
+                while k >= 0 and not clean(r[k] if k < len(r) else None):
+                    k -= 1
+                v = r[k] if k >= 0 else None
+            if v is not None and str(v).strip():
+                parts.append(str(v))
+        labels.append(" ".join(parts))
+    return labels
+
+
+def roles_of(labels: list[str]) -> dict:
+    roles = {c: column_role(lab) for c, lab in enumerate(labels)}
+    return {c: r for c, r in roles.items() if r[0]}
+
+
+CONSUMPTION = {"heat_kwh", "district_heat_kwh", "gas_kwh", "oil_kwh", "electricity_kwh"}
+TEXT_ROLES = ("address", "name", "plz", "heat_medium", "comment", "floor_area_m2")
+
+
 def find_header(table: list[list], start: int = 0) -> tuple[int, ColMap] | None:
-    """Kopfzeile suchen (bis zu 3 Zeilen zusammengefasst, verbundene Zellen nach rechts aufgefüllt)."""
+    """Kopfzeile suchen (bis zu 3 Zeilen zusammengefasst) und um folgende Jahres-/Einheitenzeilen ohne Messwerte
+    erweitern. Liefert den Index der letzten Kopfzeile."""
     for i in range(start, min(len(table), start + 40)):
         for span in (1, 2, 3):
             lo = i - span + 1
             if lo < start:
                 continue
-            if any(is_data_cell(v) for r in table[lo:i + 1] for v in r):
+            rows = table[lo:i + 1]
+            if any(is_data_cell(v) for r in rows for v in r):
                 continue  # Kopfzeilen enthalten keine Messwerte
-            labels = []
-            width = max(len(r) for r in table[lo:i + 1])
-            for c in range(width):
-                parts = []
-                for r in table[lo:i + 1]:
-                    v = r[c] if c < len(r) else None
-                    if v is None and c > 0 and r is not table[i]:  # verbundene Zelle: links übernehmen
-                        k = c - 1
-                        while k >= 0 and (r[k] if k < len(r) else None) is None:
-                            k -= 1
-                        v = r[k] if k >= 0 else None
-                    if v is not None and str(v).strip():
-                        parts.append(str(v))
-                labels.append(" ".join(parts))
-            roles = {c: column_role(lab) for c, lab in enumerate(labels)}
-            roles = {c: r for c, r in roles.items() if r[0]}
+            width = max(len(r) for r in table[lo:min(len(table), i + 4)])
+            roles = roles_of(header_labels(rows, width))
             kinds = {r[0] for r in roles.values()}
-            consumption = kinds & {"heat_kwh", "district_heat_kwh", "gas_kwh", "oil_kwh", "electricity_kwh"}
-            if ("address" in kinds or "name" in kinds) and consumption:
-                return i, ColMap(roles, width)
+            if not (("address" in kinds or "name" in kinds) and kinds & CONSUMPTION):
+                continue
+            end = i
+            text_cols = [c for c, r in roles.items() if r[0] in ("address", "name")]
+            while end + 1 < len(table) and end + 1 - lo < 4:
+                nxt = table[end + 1]
+                if any(is_data_cell(v) for v in nxt) or any(clean(nxt[c]) for c in text_cols if c < len(nxt)):
+                    break
+                if not any(clean(v) for v in nxt):
+                    break
+                end += 1
+            while lo - 1 >= start and i - (lo - 1) < 3:  # Gruppenzeile direkt darüber (z. B. "Art der" / "NRF")
+                above = table[lo - 1]
+                if not any(clean(v) for v in above) or any(is_data_cell(v) for v in above):
+                    break
+                trial = roles_of(header_labels(table[lo - 1:end + 1], width))
+                tk = {r[0] for r in trial.values()}
+                if not (("address" in tk or "name" in tk) and tk & CONSUMPTION):
+                    break
+                lo -= 1
+            roles = roles_of(header_labels(table[lo:end + 1], width))
+            return end, ColMap(roles, width)
     return None
 
 
@@ -384,15 +468,21 @@ def parse_document(doc: Doc, sheet_re: str | None) -> None:
             continue
         hdr = find_header(table)
         if hdr:
-            start, cmap = hdr[0] + 1, hdr[1]
+            has_years = any(r[1] for r in hdr[1].roles.values())
+            if cmap and not has_years and hdr[1].width == cmap.width and any(r[1] for r in cmap.roles.values()):
+                start = hdr[0] + 1  # wiederholte Kopfzeile ohne Jahreszeile: Spalten der Vorseite gelten weiter
+            else:
+                start, cmap = hdr[0] + 1, hdr[1]
         elif cmap and max(len(r) for r in table) == cmap.width:
             start = 0  # Folgeseite ohne Kopfzeile, gleiche Spalten
         else:
             continue
         roles = cmap.roles
-        if any(r[3] for r in roles.values() if r[0] == "heat_kwh"):
+        raw_heat = any(r[0] == "heat_kwh" and not r[3] for r in roles.values())  # gemessene Wärme vorhanden?
+        if any(r[3] for r in roles.values() if r[0] == "heat_kwh") and not raw_heat:
             doc.weather_corrected = True
         doc.has_heat_column = any(r[0] == "heat_kwh" for r in roles.values())
+        last_addr = last_plz = None
         for row in table[start:]:
             get = lambda kind: [row[c] for c, r in roles.items() if r[0] == kind and c < len(row)]  # noqa: E731
             addr = clean(next(iter(get("address")), None))
@@ -405,8 +495,8 @@ def parse_document(doc: Doc, sheet_re: str | None) -> None:
             if SUM_ROW.match(addr or "") or SUM_ROW.match(name or ""):
                 continue
             values = defaultdict(dict)
-            for c, (role, year, factor, _wb) in roles.items():
-                if role in ("address", "name", "plz", "heat_medium", "comment") or c >= len(row):
+            for c, (role, year, factor, wb) in roles.items():
+                if role in TEXT_ROLES or c >= len(row):
                     continue
                 v = num(row[c])
                 if v is None:
@@ -414,7 +504,11 @@ def parse_document(doc: Doc, sheet_re: str | None) -> None:
                 y = year or doc_year
                 if y is None:
                     continue
-                values[y][role] = values[y].get(role, 0.0) + v * factor
+                targets = [role]
+                if role == "heat_kwh" and wb:  # witterungsbereinigt: eigene Spalte, heat_kwh nur ohne gemessene Wärme
+                    targets = ["heat_weather_corrected_kwh"] + ([] if raw_heat else ["heat_kwh"])
+                for t in targets:
+                    values[y][t] = values[y].get(t, 0.0) + v * factor
             if not addr and not name:
                 if records and not values:  # Fortsetzungszeile (umbrochener Text)
                     for kind in ("name", "comment"):
@@ -423,16 +517,25 @@ def parse_document(doc: Doc, sheet_re: str | None) -> None:
                             for rec in records[-1]:
                                 rec[kind] = " ".join(filter(None, [rec.get(kind), extra]))
                 continue
-            base = {"address": addr, "name": name, "plz": clean(next(iter(get("plz")), None)),
-                    "heat_medium": clean(next(iter(get("heat_medium")), None)),
+            plz_here = clean(next(iter(get("plz")), None))
+            if addr:
+                last_addr, last_plz = addr, plz_here
+            elif values and last_addr:  # Unterobjekt ohne eigene Adresse: Adresse der Zeile darüber
+                addr, plz_here = last_addr, plz_here or last_plz
+            if values and not name and addr and not re.search(r"\d", addr) \
+                    and "name" in {r[0] for r in roles.values()}:
+                continue  # Zwischensumme einer Gruppe ("Schulen", "Sporthallen")
+            media = [m for m in (clean(x) for x in get("heat_medium")) if m and m not in ("-", "–")]
+            base = {"address": addr, "name": name, "plz": plz_here,
+                    "floor_area_m2": next((num(v) for v in get("floor_area_m2") if num(v)), None),
+                    "heat_medium": ", ".join(dict.fromkeys(media)) or None,
                     "comment": clean(" ".join(filter(None, (clean(v) for v in get("comment")))) or None)}
             if base["heat_medium"] in ("-", "–"):
                 base["heat_medium"] = None
             if base["plz"]:
                 base["plz"] = re.sub(r"\.0$", "", base["plz"])
             if not values:  # keine Zahl, aber Hinweis (z. B. "über anderes Objekt versorgt"): als leere Zeile behalten
-                text_in_values = any(clean(row[c]) for c, r in roles.items() if c < len(row) and r[0] not in
-                                     ("address", "name", "plz", "heat_medium", "comment"))
+                text_in_values = any(clean(row[c]) for c, r in roles.items() if c < len(row) and r[0] not in TEXT_ROLES)
                 years_here = {r[1] for r in roles.values() if r[1]} or ({doc_year} if doc_year else set())
                 if not (base["comment"] or text_in_values) or len(years_here) != 1:
                     continue
@@ -686,10 +789,15 @@ CREATE TABLE IF NOT EXISTS core_bldg.district_energy_source (
     weather_corrected boolean, status text, loaded_at timestamptz DEFAULT now());
 CREATE TABLE IF NOT EXISTS core_bldg.district_energy_site_year (
     id serial PRIMARY KEY, district text NOT NULL, year int NOT NULL, row_no int NOT NULL, name text, address text,
-    plz text, heat_medium text, heat_kwh double precision, district_heat_kwh double precision, gas_kwh double precision,
-    oil_kwh double precision, electricity_kwh double precision, total_kwh double precision,
+    plz text, floor_area_m2 double precision, heat_medium text, heat_kwh double precision, district_heat_kwh double precision, gas_kwh double precision,
+    oil_kwh double precision, electricity_kwh double precision, electricity_for_heat_kwh double precision,
+    heat_weather_corrected_kwh double precision,
+    total_kwh double precision,
     total_kwh_reported double precision, total_reported_deviates boolean, heat_weather_corrected boolean,
     comment text, source_format text, source_url text);
+ALTER TABLE core_bldg.district_energy_site_year ADD COLUMN IF NOT EXISTS electricity_for_heat_kwh double precision;
+ALTER TABLE core_bldg.district_energy_site_year ADD COLUMN IF NOT EXISTS floor_area_m2 double precision;
+ALTER TABLE core_bldg.district_energy_site_year ADD COLUMN IF NOT EXISTS heat_weather_corrected_kwh double precision;
 CREATE INDEX IF NOT EXISTS district_energy_site_year_dy ON core_bldg.district_energy_site_year (district, year);
 CREATE INDEX IF NOT EXISTS district_energy_site_year_addr ON core_bldg.district_energy_site_year (district, address);
 CREATE TABLE IF NOT EXISTS core_bldg.district_energy_address_building (
@@ -718,8 +826,10 @@ COMMENTS = {
                               "Einlesens (load_bezirke_energie.py). Status != ok heißt: Dokument von Hand ansehen.",
     "district_energy_site_year": "Energieverbrauch bezirklicher Gebäude (EWG Bln) je Bezirk, Einrichtung/Zählerstelle "
                                  "und Jahr, kWh/a, aus den Veröffentlichungen der Bezirksämter (PDF/CSV/Excel). "
+                                 "heat_weather_corrected_kwh = witterungsbereinigte Wärme, wo veröffentlicht (heat_kwh ist dann die "
+                                 "gemessene, falls die Quelle beide nennt). floor_area_m2 = Fläche, wie die Quelle sie nennt (meist NGF), nur wo veröffentlicht. "
                                  "heat_kwh = Wärme gesamt (falls nicht angegeben: Fernwärme+Gas+Öl), total_kwh = "
-                                 "Wärme + Strom (selbst gerechnet), total_kwh_reported = veröffentlichte Gesamtspalte. "
+                                 "Wärme + Strom (selbst gerechnet; Strom für Wärmepumpen o. ä. steht getrennt in electricity_for_heat_kwh), total_kwh_reported = veröffentlichte Gesamtspalte. "
                                  "heat_weather_corrected nur, wenn die Quelle es ausweist. Mehrere Zeilen je Adresse = "
                                  "mehrere Zähler. Gebäude: district_energy_address_building.",
     "district_energy_address_building": "Adressen der Bezirks-Energietabellen -> emc.building über emc.address "
@@ -759,8 +869,9 @@ def write(con, district: str, docs: list[Doc], sites: list[dict], links: list[di
         counter[s["year"]] += 1
         s["row_no"] = counter[s["year"]]
     copy_rows(cur, "district_energy_site_year",
-              ["district", "year", "row_no", "name", "address", "plz", "heat_medium", "heat_kwh", "district_heat_kwh",
-               "gas_kwh", "oil_kwh", "electricity_kwh", "total_kwh", "total_kwh_reported", "total_reported_deviates",
+              ["district", "year", "row_no", "name", "address", "plz", "floor_area_m2", "heat_medium", "heat_kwh", "district_heat_kwh",
+               "gas_kwh", "oil_kwh", "electricity_kwh", "electricity_for_heat_kwh",
+               "heat_weather_corrected_kwh", "total_kwh", "total_kwh_reported", "total_reported_deviates",
                "heat_weather_corrected", "comment", "source_format", "source_url"], sites)
     copy_rows(cur, "district_energy_address_building",
               ["district", "address", "building_uuid", "address_id", "method"], links)
@@ -873,7 +984,9 @@ def main():
             t = tot.get((b, y))
             if not t:
                 continue
-            h = sum(s.get("heat_kwh") or 0 for s in sites if s["year"] == y) / 1000
+            ys = [s for s in sites if s["year"] == y]
+            use_wb = any(s.get("heat_weather_corrected_kwh") is not None for s in ys)
+            h = sum((s.get("heat_weather_corrected_kwh") if use_wb else s.get("heat_kwh")) or 0 for s in ys) / 1000
             e = sum(s.get("electricity_kwh") or 0 for s in sites if s["year"] == y) / 1000
             fmt = lambda x, ref: f"{x:8.0f} / {ref:8.0f} MWh ({(x / ref - 1) * 100:+5.1f} %)" if ref else f"{x:8.0f} / k.A."  # noqa: E731
             print(f"   {b} {y}: Wärme {fmt(h, t['heat_mwh_weather_corrected'])}   Strom {fmt(e, t['electricity_mwh'])}")
