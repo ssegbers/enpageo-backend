@@ -32,3 +32,36 @@ python load_berlin_extras.py --nur rechenzentren  # einzeln: pv_potenzial, pv_be
 
 Lokal laden, dann die Tabellen per `pg_dump -t ...` übertragen (wie bei `tools/kww`), weil die VPS-DB dieselben
 `emc.building`-IDs hat.
+
+## Energieverbrauch bezirklicher Gebäude Pankow (`load_pankow_energie.py`)
+
+Quelle: Bezirksamt Pankow, Facility Management, Veröffentlichung nach EWG Bln
+(berlin.de/ba-pankow/.../facility-management/artikel.1124581.php). 2018–2020 nur PDF (2019/2020 liegen unter
+`20210915_veroeffentlichung_2019.pdf` / `..._2020_final.pdf`, der Link auf der Seite zeigt ins Intranet b-intern.de),
+2021–2024 als XLSX (Open-Data-Portal). Downloads landen in `_cache_pankow_energie/` (nicht im Git).
+
+```
+python tools/geodaten_berlin/load_pankow_energie.py              # lokale DB
+python tools/geodaten_berlin/load_pankow_energie.py --vps        # VPS-DB über SSH-Tunnel (Alias enpageo-vps)
+python tools/geodaten_berlin/load_pankow_energie.py --nur-dateien  # nur laden und prüfen
+```
+
+| Tabelle (`core_bldg.`) | Inhalt |
+|---|---|
+| `pankow_energy_site_year` | Einrichtung/Zählerstelle × Jahr 2018–2024: Wärme, Fernwärme, Gas, Strom, Gesamt (kWh/a), Kommentar (nur PDF) |
+| `pankow_energy_meter_year` | Zähler × Jahr 2021–2023 (EWS-Datenblätter, Stand 25.10.2024): Verbrauch, Nettokosten, CO2-Faktor je Energieträger |
+| `pankow_energy_building_master` | Gebäude-Stammdaten (Kurzzeichen, Nutzung, BWZK, Nettogrundfläche, Wärmeversorgung) |
+| `pankow_energy_address_building` | Adresse → `emc.building.uuid` (über `emc.address`, Bezirk Pankow), Spalte `method` |
+
+Grenzen:
+* Fernwärme/Gas getrennt erst ab 2021; 2018–2020 nur „Wärme“ und Strom.
+* Die veröffentlichte Gesamtspalte 2021 zählt die Wärme doppelt (Wärme + Fernwärme/Gas + Strom). `total_kwh` ist
+  deshalb selbst gerechnet (Wärme + Strom), die Originalspalte steht in `total_kwh_reported`.
+* Mehrere Zeilen je Adresse = mehrere Zähler; eine Adresse kann mehrere Gebäude versorgen („Versorgung mehrerer
+  Gebäude“). Verbräuche deshalb über die Adresse aufsummieren und nicht auf einzelne Gebäude aufteilen, ohne die
+  Fläche zu kennen.
+* Hausnummern mit Zusatz `y`/`z` und Nummern ≥ 8000 sind Zählerstandorte (Beleuchtung, Brunnen, Zählersäulen) und
+  werden bewusst keinem Gebäude zugeordnet. Etwa 80 % der Adressen (≈ 95 % der kWh) haben ein Gebäude.
+* Die EWS-Datenblätter sind in allen vier XLSX-Dateien identisch (2021–2023); für 2024 gibt es nur die Übersicht.
+* Die Nettogrundfläche im EWS-Datenblatt ist bei 310 von 311 Gebäuden 0, kWh/m² geht damit nur über eigene Flächen
+  (z. B. `emc.building`).
