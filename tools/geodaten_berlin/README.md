@@ -33,35 +33,57 @@ python load_berlin_extras.py --nur rechenzentren  # einzeln: pv_potenzial, pv_be
 Lokal laden, dann die Tabellen per `pg_dump -t ...` übertragen (wie bei `tools/kww`), weil die VPS-DB dieselben
 `emc.building`-IDs hat.
 
-## Energieverbrauch bezirklicher Gebäude Pankow (`load_pankow_energie.py`)
+## Energieverbrauch bezirklicher Gebäude (`load_bezirke_energie.py`)
 
-Quelle: Bezirksamt Pankow, Facility Management, Veröffentlichung nach EWG Bln
-(berlin.de/ba-pankow/.../facility-management/artikel.1124581.php). 2018–2020 nur PDF (2019/2020 liegen unter
-`20210915_veroeffentlichung_2019.pdf` / `..._2020_final.pdf`, der Link auf der Seite zeigt ins Intranet b-intern.de),
-2021–2024 als XLSX (Open-Data-Portal). Downloads landen in `_cache_pankow_energie/` (nicht im Git).
+Die Bezirksämter veröffentlichen nach EWG Bln die Verbräuche ihrer Gebäude, meist als PDF, manchmal als CSV oder
+Excel. Das Skript findet die Bezirksseiten über die Senatsübersicht „Energieverbrauchsübersicht öffentlicher
+Liegenschaften“ (SenMVKU, mit Link und Jahressummen je Bezirk; Ausweichliste `BEZIRKE` im Skript), sammelt dort die
+Verbrauchsdateien ein (Energieberichte, Sanierungsfahrpläne usw. werden übergangen) und liest PDF, CSV, XLSX und XLS
+gleich: Kopfzeile suchen, Spalten an ihrer Beschriftung erkennen (Adresse, Name, PLZ, Wärmeart, Wärme/Fernwärme/
+Gas/Öl/Strom/Gesamt, Jahr, kWh/MWh, „witterungsbereinigt“), Mehrjahrestabellen in Jahre aufteilen. Je Jahr gewinnt
+ein Dokument (maschinenlesbar vor PDF, dann das neuere). Downloads: `_cache_bezirke_energie/` (nicht im Git).
 
 ```
-python tools/geodaten_berlin/load_pankow_energie.py              # lokale DB
-python tools/geodaten_berlin/load_pankow_energie.py --vps        # VPS-DB über SSH-Tunnel (Alias enpageo-vps)
-python tools/geodaten_berlin/load_pankow_energie.py --nur-dateien  # nur laden und prüfen
+python tools/geodaten_berlin/load_bezirke_energie.py --bezirk pankow,charlottenburg-wilmersdorf   # lokale DB
+python tools/geodaten_berlin/load_bezirke_energie.py --bezirk charlottenburg-wilmersdorf --vps    # VPS (SSH-Tunnel)
+python tools/geodaten_berlin/load_bezirke_energie.py --alle --nur-dateien                         # nur lesen + Bericht
 ```
+
+Der Bericht zeigt je Dokument Jahre, verwendete Jahre, Zeilen und Status und am Ende den Abgleich mit den
+Jahressummen der Senatsübersicht. Ein neuer Bezirk ist fertig, wenn alle Verbrauchsdokumente `ok` sind und der
+Abgleich passt; sonst `EXTRA_DOCS` (fehlende/falsch verlinkte Dateien), `SHEETS` (Excel-Blätter) oder die
+Spaltenerkennung (`column_role`) anpassen.
 
 | Tabelle (`core_bldg.`) | Inhalt |
 |---|---|
-| `pankow_energy_site_year` | Einrichtung/Zählerstelle × Jahr 2018–2024: Wärme, Fernwärme, Gas, Strom, Gesamt (kWh/a), Kommentar (nur PDF) |
-| `pankow_energy_meter_year` | Zähler × Jahr 2021–2023 (EWS-Datenblätter, Stand 25.10.2024): Verbrauch, Nettokosten, CO2-Faktor je Energieträger |
-| `pankow_energy_building_master` | Gebäude-Stammdaten (Kurzzeichen, Nutzung, BWZK, Nettogrundfläche, Wärmeversorgung) |
-| `pankow_energy_address_building` | Adresse → `emc.building.uuid` (über `emc.address`, Bezirk Pankow), Spalte `method` |
+| `district_energy_source` | je Dokument: Format, Jahre, verwendete Jahre, Zeilen, Status |
+| `district_energy_site_year` | Bezirk × Einrichtung/Zählerstelle × Jahr: Wärme, Fernwärme, Gas, Öl, Strom, Gesamt (kWh/a), Wärmeart, PLZ, Kommentar |
+| `district_energy_address_building` | Adresse → `emc.building.uuid` (über `emc.address` im selben Bezirk), Spalte `method` |
+| `district_energy_meter_year` | Zähler × Jahr mit Kosten und CO2-Faktor (bisher nur Pankow, EWS-Datenblätter 2021–2023) |
+| `district_energy_building_master` | Gebäude-Stammdaten (bisher nur Pankow) |
+| `district_energy_total_senate` | Jahressummen je Bezirk laut Senatsübersicht (Wärme witterungsbereinigt, Strom) |
+
+Ein Lauf ersetzt nur die Zeilen der geladenen Bezirke. Die VPS-DB hat kein `emc.address`; mit `--vps` läuft die
+Adresszuordnung deshalb gegen die lokale DB (gleiche Gebäude-IDs).
+
+Stand 02.12.2026 geladen (lokal und VPS):
+
+| Bezirk | Jahre | Quelle | Abgleich Senat |
+|---|---|---|---|
+| Pankow | 2018–2024 | PDF 2018–2020, XLSX 2021–2024 | 2021–2023 exakt |
+| Charlottenburg-Wilmersdorf | 2017, 2020–2023 | PDF | 2021/2022 exakt, 2023 Wärme −3,1 % |
 
 Grenzen:
-* Fernwärme/Gas getrennt erst ab 2021; 2018–2020 nur „Wärme“ und Strom.
-* Die veröffentlichte Gesamtspalte 2021 zählt die Wärme doppelt (Wärme + Fernwärme/Gas + Strom). `total_kwh` ist
-  deshalb selbst gerechnet (Wärme + Strom), die Originalspalte steht in `total_kwh_reported`.
-* Mehrere Zeilen je Adresse = mehrere Zähler; eine Adresse kann mehrere Gebäude versorgen („Versorgung mehrerer
-  Gebäude“). Verbräuche deshalb über die Adresse aufsummieren und nicht auf einzelne Gebäude aufteilen, ohne die
-  Fläche zu kennen.
-* Hausnummern mit Zusatz `y`/`z` und Nummern ≥ 8000 sind Zählerstandorte (Beleuchtung, Brunnen, Zählersäulen) und
-  werden bewusst keinem Gebäude zugeordnet. Etwa 80 % der Adressen (≈ 95 % der kWh) haben ein Gebäude.
-* Die EWS-Datenblätter sind in allen vier XLSX-Dateien identisch (2021–2023); für 2024 gibt es nur die Übersicht.
-* Die Nettogrundfläche im EWS-Datenblatt ist bei 310 von 311 Gebäuden 0, kWh/m² geht damit nur über eigene Flächen
-  (z. B. `emc.building`).
+* Wärme ist so übernommen, wie der Bezirk sie veröffentlicht; ob witterungsbereinigt, steht nur fest, wenn die
+  Kopfzeile es sagt (`heat_weather_corrected`). Die Senatssummen heißen „witterungsbereinigt“, stimmen aber mit den
+  Bezirkszahlen überein, die das nicht ausweisen.
+* Wärme wird nur dann aus Fernwärme+Gas+Öl summiert, wenn das Dokument keine eigene Wärmespalte hat (Pankow 2021
+  hat drei Zeilen mit Fernwärme/Gas, aber leerer Wärmespalte; die Senatssumme folgt der Wärmespalte).
+* Pankow: Gesamtspalte 2021 zählt die Wärme doppelt (`total_kwh` ist selbst gerechnet, Original in
+  `total_kwh_reported`); 2019/2020 liegen unter `20210915_veroeffentlichung_*.pdf` (Seite verlinkt ins Intranet),
+  XLSX nur über daten.berlin.de verlinkt (Bot-Schutz) → beides in `EXTRA_DOCS`. Nettogrundfläche in den
+  EWS-Datenblättern fast immer 0.
+* Charlottenburg-Wilmersdorf: 2023 nur Strom/Gas/Fernwärme ohne Wärmeart; 2017 liegt auf der Immobilien-Seite.
+* Mehrere Zeilen je Adresse = mehrere Zähler; eine Adresse kann mehrere Gebäude versorgen. Hausnummern mit `y`/`z`
+  und Nummern ≥ 8000 sind Zählerstandorte (Beleuchtung, Brunnen, Märkte) und bekommen bewusst kein Gebäude.
+  Zugeordnet sind 96–99 % der kWh.
