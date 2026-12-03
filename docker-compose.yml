@@ -6,10 +6,10 @@ services:
     shm_size: 2gb
     environment:
       POSTGRES_USER: enpageo
-      POSTGRES_PASSWORD: enpageo_dev
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD in .env setzen}
       POSTGRES_DB: enpageo
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"  # nur von diesem Rechner erreichbar
     volumes:
       - enpageo_db_data:/var/lib/postgresql/data
 
