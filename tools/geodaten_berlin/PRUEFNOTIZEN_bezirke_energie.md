@@ -25,17 +25,31 @@ Neueste Einträge unten je Abschnitt.
   spezifische Werte, CO2, Kosten.
 - **Unterobjekte ohne Adresse** (Treptow-Köpenick) haben die Adresse der Zeile darüber übernommen.
 
-## Ensemble-Tabellen (06.12.2026)
+## Ensemble-Tabellen (Stand 06.12.2026)
 
-- `ens_id` wird bei jedem Lauf neu vergeben (stabil, solange sich die Daten nicht ändern). Nicht als dauerhafte ID
-  in andere Tabellen übernehmen, sondern über `bldg_uuid` verknüpfen.
-- Pankow: Wärme je Ensemble liegt 2022 um 0,18 GWh über der Spalte "Wärme" der Quelle, weil die Ensemble-Tabelle
-  Fernwärme/Gas zählt, auch wo Pankow die Wärmespalte leer lässt (siehe Pankow unten).
-- Wärme ohne eindeutigen Träger heißt `heat` (z. B. "Fernwärme, Gas", "Wärmepumpe", BHKW); die Zuordnung zu
-  `dh`/`gas`/`oil` kommt aus der Spalte Wärmeart, wo die Quelle keine Trägerspalten hat.
-- 59 Ensembles ohne Verbrauch: Adressen nur aus Pankows Stammdaten/Zählerlisten.
-- Verbrauch an Adressen ohne Gebäude (Beleuchtung, Brunnen, Märkte) ist in den Ensemble-Tabellen nicht enthalten,
-  nur in `district_energy_site_year`.
+- Zwei Ebenen, nichts doppelt: `district_energy_site_year` = Rohimport, jede veröffentlichte Zeile 1:1 (auch Zeilen
+  ohne Gebäude oder mit 0). `district_energy_consumption_ensemble` = daraus abgeleitet, nur Zeilen mit Gebäude und
+  Verbrauch > 0, je Ensemble zusammengefasst. Für Auswertungen eine der beiden nehmen, nie beide addieren.
+- `ens_id` wird bei jedem Lauf neu vergeben (stabil, solange sich die Daten nicht ändern). Über `bldg_uuid` verknüpfen.
+- **Pankow 2022, Münchehagenstr. 43:** Quelle nennt Wärmeart "Gas und Fernwärme", Fernwärme 113.040 kWh, Gas
+  145.422 kWh, Spalte "Wärme" aber nur 113.040 kWh. Ensemble-Tabelle zählt beide Träger (258.462 kWh), die
+  Senatssumme folgt der Wärmespalte. Gas nur 2022 – Provisorium oder Fehler in der Quelle? Ebenso 2022: Storkower
+  Str. 139 e (Gas 33.118, Wärme 0) und Mendelssohnstr. 10 (Gas 77, Wärme 0).
+- Wärme ohne eindeutigen Träger heißt `heat` (z. B. "Fernwärme, Gas", Wärmepumpe, BHKW).
+- **Nicht in den Ensembles, weil kein Gebäude gefunden (echte Gebäude, nicht nur Beleuchtung/Brunnen):**
+  Rathaus Schöneberg ("John-F.-Kennedy-Platz", keine Hausnummer, 5,6 GWh 2022), Campus Schöneberger Linse
+  (Tempelhofer Weg 62), G25 Carl-Humann-Grundschule (Scherenbergstr. 7), Sportplatz Rennbahnstr. 48,
+  Mitte: Sporthalle Neue Roßstr. 5, Revierunterkunft Str. des 17. Juni 31, Stadion Rehberge ("VolksparkRehberge").
+  Anteil am Verbrauch ohne Gebäude je Bezirk 0,1–2,6 %, Tempelhof-Schöneberg 8,6 % (wegen Rathaus).
+- Einrichtungen, die der Bezirk mit 0 oder "-" führt (vermietet, über Nachbargebäude versorgt), stehen nur in
+  `district_energy_site_year`, nicht in den Ensembles (betraf 53 Ensembles).
+
+## Behobene Lesefehler (06.12.2026)
+
+- Mitte: Fußnotenzeile "1 Auswahl … Veränderung zu VJ: -8.416.401 …" wurde als Verbrauch "diverse Standorte"
+  gelesen (2022 −7,6 GWh, 2024 −4,9 GWh). Mitte 2022 stimmt jetzt exakt mit dem Senat.
+- Spandau 2010, 2017–2020: Gruppen-Zwischensummen ("Schulen", "Horte", …) wurden mitgezählt, Werte waren doppelt
+  (2010: 105 statt 52,6 GWh Wärme). Jetzt = Summenzeile der Quelle.
 
 ## Stand je Bezirk (02.12.2026, Abgleich mit der Senatsübersicht 2021–2023)
 

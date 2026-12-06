@@ -454,6 +454,11 @@ def find_header(table: list[list], start: int = 0) -> tuple[int, ColMap] | None:
 
 
 SUM_ROW = re.compile(r"^(anzahl|summe|gesamt|total|insgesamt)", re.I)
+# Gruppen-Zwischensummen ohne Adresse (Spandau 2010–2021); echte Unterobjekte wie "Feierhalle", "SG + SH" bleiben
+GROUP_ROW = re.compile(r"^(schulen|horte|kitas?|kindertages\w*|sportanlagen|sporthallen|freizeiteinrichtung\w*|"
+                       r"jugend\w*einrichtung\w*|kultur\w*|bibliotheken|verwaltungsgebaeude|verwaltung|"
+                       r"wohnheime\w*|friedhoefe|gruenanlagen|sonstige[s]?)\b")
+NOTE_ROW = re.compile(r"veraenderung zu(m)? (vj|vorjahr)|differenz zu(m)? vorjahr|^\d \w+:")
 UNIT_ROW = re.compile(r"^\[?\s*(k|m)wh(/a)?\s*\]?$|^20\d\d$", re.I)
 
 
@@ -494,6 +499,8 @@ def parse_document(doc: Doc, sheet_re: str | None) -> None:
                 continue  # wiederholte Kopfzeile
             if SUM_ROW.match(addr or "") or SUM_ROW.match(name or ""):
                 continue
+            if NOTE_ROW.search(fold(" ".join(texts))):
+                continue  # Fußnote/Veränderung zum Vorjahr unter der Tabelle (z. B. Mitte)
             values = defaultdict(dict)
             for c, (role, year, factor, wb) in roles.items():
                 if role in TEXT_ROLES or c >= len(row):
@@ -518,6 +525,9 @@ def parse_document(doc: Doc, sheet_re: str | None) -> None:
                                 rec[kind] = " ".join(filter(None, [rec.get(kind), extra]))
                 continue
             plz_here = clean(next(iter(get("plz")), None))
+            if values and not addr and not plz_here and name and GROUP_ROW.match(fold(name)) \
+                    and "address" in {r[0] for r in roles.values()}:
+                continue  # Zwischensumme mit Gruppennamen in der Namensspalte ("Schulen", Spandau 2010–2021)
             if addr:
                 last_addr, last_plz = addr, plz_here
             elif values and last_addr:  # Unterobjekt ohne eigene Adresse: Adresse der Zeile darüber
@@ -958,9 +968,16 @@ def build_ensembles(con) -> None:
     """Ensembles über alle Bezirke der Ziel-DB neu bilden und beide Tabellen ersetzen."""
     today = dt.date.today()
     con.execute(ENS_DDL)
-    links = con.execute("""SELECT district, address, building_uuid, method
-                           FROM core_bldg.district_energy_address_building
-                           WHERE building_uuid IS NOT NULL""").fetchall()
+    # nur Adressen, die in der Verbrauchstabelle vorkommen (Stammdaten-/Zähleradressen allein bilden kein Ensemble)
+    links = con.execute("""SELECT a.district, a.address, a.building_uuid, a.method
+                           FROM core_bldg.district_energy_address_building a
+                           WHERE a.building_uuid IS NOT NULL
+                             AND EXISTS (SELECT 1 FROM core_bldg.district_energy_site_year s
+                                         WHERE s.district = a.district AND s.address = a.address
+                                           AND greatest(abs(s.heat_kwh), abs(s.district_heat_kwh), abs(s.gas_kwh),
+                                                        abs(s.oil_kwh), abs(s.electricity_kwh),
+                                                        abs(s.electricity_for_heat_kwh),
+                                                        abs(s.heat_weather_corrected_kwh)) > 0)""").fetchall()
     # Zusammenhangskomponenten: Knoten = ('a', Bezirk, Adresse) und ('b', uuid)
     parent: dict = {}
 
