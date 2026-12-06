@@ -25,6 +25,18 @@ Neueste Einträge unten je Abschnitt.
   spezifische Werte, CO2, Kosten.
 - **Unterobjekte ohne Adresse** (Treptow-Köpenick) haben die Adresse der Zeile darüber übernommen.
 
+## Ensemble-Tabellen (06.12.2026)
+
+- `ens_id` wird bei jedem Lauf neu vergeben (stabil, solange sich die Daten nicht ändern). Nicht als dauerhafte ID
+  in andere Tabellen übernehmen, sondern über `bldg_uuid` verknüpfen.
+- Pankow: Wärme je Ensemble liegt 2022 um 0,18 GWh über der Spalte "Wärme" der Quelle, weil die Ensemble-Tabelle
+  Fernwärme/Gas zählt, auch wo Pankow die Wärmespalte leer lässt (siehe Pankow unten).
+- Wärme ohne eindeutigen Träger heißt `heat` (z. B. "Fernwärme, Gas", "Wärmepumpe", BHKW); die Zuordnung zu
+  `dh`/`gas`/`oil` kommt aus der Spalte Wärmeart, wo die Quelle keine Trägerspalten hat.
+- 59 Ensembles ohne Verbrauch: Adressen nur aus Pankows Stammdaten/Zählerlisten.
+- Verbrauch an Adressen ohne Gebäude (Beleuchtung, Brunnen, Märkte) ist in den Ensemble-Tabellen nicht enthalten,
+  nur in `district_energy_site_year`.
+
 ## Stand je Bezirk (02.12.2026, Abgleich mit der Senatsübersicht 2021–2023)
 
 | Bezirk | Jahre | Abgleich | Offen |

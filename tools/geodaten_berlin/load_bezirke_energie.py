@@ -885,6 +885,161 @@ def write(con, district: str, docs: list[Doc], sites: list[dict], links: list[di
                "net_floor_area_m2", "heat_supply", "inventory_no", "remark", "source_url"], uniq)
 
 
+# ---------------------------------------------------------------- Ensembles (wie emc.consumption_ensemble)
+
+# Amtliche Bezirksnummern; ens_id = Nummer * 100000 + laufende Nummer (keine Überschneidung mit emc.ens_id)
+DISTRICT_NO = {"Mitte": 1, "Friedrichshain-Kreuzberg": 2, "Pankow": 3, "Charlottenburg-Wilmersdorf": 4, "Spandau": 5,
+               "Steglitz-Zehlendorf": 6, "Tempelhof-Schöneberg": 7, "Neukölln": 8, "Treptow-Köpenick": 9,
+               "Marzahn-Hellersdorf": 10, "Lichtenberg": 11, "Reinickendorf": 12}
+
+ENS_DDL = """
+CREATE TABLE IF NOT EXISTS core_bldg.district_energy_relation_bldg_ens (
+    ens_id bigint NOT NULL, bldg_uuid varchar NOT NULL, district text NOT NULL, addresses text,
+    match_methods text, source text, created_on date NOT NULL, PRIMARY KEY (ens_id, bldg_uuid));
+CREATE INDEX IF NOT EXISTS district_energy_relation_bldg_ens_uuid
+    ON core_bldg.district_energy_relation_bldg_ens (bldg_uuid);
+CREATE TABLE IF NOT EXISTS core_bldg.district_energy_consumption_ensemble (
+    id serial PRIMARY KEY, ens_id bigint NOT NULL, year int NOT NULL, energy_type varchar NOT NULL,
+    weather_normalised boolean NOT NULL, consumption numeric NOT NULL, district text NOT NULL,
+    n_source_rows int, source text, source_url text, created_on date NOT NULL,
+    UNIQUE (ens_id, year, energy_type, weather_normalised));
+"""
+ENS_COMMENTS = {
+    "district_energy_consumption_ensemble":
+        "Energieverbrauch bezirklicher Gebäude je Ensemble, Jahr und Energieträger in kWh/a (Aufbau wie "
+        "emc.consumption_ensemble). Ensemble = alle Adressen und Gebäude, die über die Adresszuordnung "
+        "zusammenhängen (district_energy_relation_bldg_ens). energy_type: dh = Fernwärme, gas = Gas, oil = Heizöl, "
+        "heat = Wärme mit unbekanntem oder gemischtem Träger, elec = Strom, hp = Strom für Wärmepumpen/Wärme. "
+        "weather_normalised = witterungsbereinigt laut Quelle. Gleiche Zeilen einer Quelle (gleiche Werte im selben "
+        "Ensemble und Jahr) werden einmal gezählt. Verbrauch an Adressen ohne Gebäude (Beleuchtung, Brunnen) fehlt. "
+        "source = Herausgeber, source_url = verwendete Veröffentlichung(en), created_on = Erstellung des Datensatzes "
+        "(load_bezirke_energie.py).",
+    "district_energy_relation_bldg_ens":
+        "Zuordnung emc.building.uuid -> Ensemble (Aufbau wie emc.relation_bldg_ens) für die Bezirks-Energieverbräuche. "
+        "ens_id = amtliche Bezirksnummer * 100000 + laufende Nummer. addresses = Adressen der Quelle, "
+        "match_methods = Zuordnungsmethoden aus district_energy_address_building. created_on = Erstellung.",
+}
+
+
+def heat_type(medium: str | None) -> str:
+    """Wärmeart -> emc-Kürzel, nur wenn eindeutig ein Träger genannt ist."""
+    f = fold(medium or "")
+    kinds = {k for k, pat in (("dh", r"fernw"), ("gas", r"gas"), ("oil", r"oel|\bol\b"))
+             if re.search(pat, f)}
+    if re.search(r"waermepumpe|strom|bhkw|pellet|holz|solar", f):
+        return "heat"
+    return kinds.pop() if len(kinds) == 1 else "heat"
+
+
+def site_consumption(s: dict) -> list[tuple[str, bool, float]]:
+    """Zeile aus district_energy_site_year -> [(energy_type, weather_normalised, kWh)]."""
+    out = []
+    wb = bool(s["heat_weather_corrected"])
+    carriers = [("dh", s["district_heat_kwh"]), ("gas", s["gas_kwh"]), ("oil", s["oil_kwh"])]
+    carrier_sum = sum(v or 0 for _, v in carriers)
+    if any(v is not None for _, v in carriers):
+        out += [(t, wb, v) for t, v in carriers if v]
+        rest = (s["heat_kwh"] or 0) - carrier_sum  # z. B. Öl, das nur in "Wärme" steckt
+        if rest > 1:
+            out.append((heat_type(s["heat_medium"]) if heat_type(s["heat_medium"]) not in ("dh", "gas") else "heat",
+                        wb, rest))
+    elif s["heat_kwh"]:
+        out.append((heat_type(s["heat_medium"]), wb, s["heat_kwh"]))
+    if s["heat_weather_corrected_kwh"] and not wb:  # Quelle nennt gemessen und bereinigt (z. B. Mitte)
+        out.append((heat_type(s["heat_medium"]), True, s["heat_weather_corrected_kwh"]))
+    if s["electricity_kwh"]:
+        out.append(("elec", False, s["electricity_kwh"]))
+    if s["electricity_for_heat_kwh"]:
+        out.append(("hp", False, s["electricity_for_heat_kwh"]))
+    return out
+
+
+def build_ensembles(con) -> None:
+    """Ensembles über alle Bezirke der Ziel-DB neu bilden und beide Tabellen ersetzen."""
+    today = dt.date.today()
+    con.execute(ENS_DDL)
+    links = con.execute("""SELECT district, address, building_uuid, method
+                           FROM core_bldg.district_energy_address_building
+                           WHERE building_uuid IS NOT NULL""").fetchall()
+    # Zusammenhangskomponenten: Knoten = ('a', Bezirk, Adresse) und ('b', uuid)
+    parent: dict = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for d, addr, uuid, _m in links:
+        ra, rb = find(("a", d, addr)), find(("b", uuid))
+        if ra != rb:
+            parent[ra] = rb
+    groups: dict = defaultdict(lambda: {"addresses": set(), "buildings": set(), "methods": set(), "district": None})
+    for d, addr, uuid, m in links:
+        g = groups[find(("b", uuid))]
+        g["addresses"].add(addr)
+        g["buildings"].add(uuid)
+        g["methods"].add(m)
+        g["district"] = d
+    # stabile Reihenfolge je Bezirk: nach erster Adresse
+    ens_of_addr, ens_rows, rel_rows = {}, [], []
+    counter = defaultdict(int)
+    for g in sorted(groups.values(), key=lambda g: (DISTRICT_NO.get(g["district"], 99), sorted(g["addresses"])[0])):
+        d = g["district"]
+        counter[d] += 1
+        ens_id = DISTRICT_NO.get(d, 99) * 100000 + counter[d]
+        for addr in g["addresses"]:
+            ens_of_addr[(d, addr)] = ens_id
+        for uuid in sorted(g["buildings"]):
+            rel_rows.append({"ens_id": ens_id, "bldg_uuid": uuid, "district": d,
+                             "addresses": " | ".join(sorted(g["addresses"])),
+                             "match_methods": ", ".join(sorted(g["methods"])),
+                             "source": f"Bezirksamt {d}, Veröffentlichung Energieverbrauch nach EWG Bln; "
+                                       "Gebäude über emc.address", "created_on": today})
+    # Verbräuche je Ensemble, Jahr, Träger; gleiche Zeilen einer Quelle nur einmal
+    sites = con.execute("""SELECT * FROM core_bldg.district_energy_site_year""")
+    cols = [c.name for c in sites.description]
+    agg: dict = defaultdict(lambda: {"kwh": 0.0, "rows": 0, "urls": set()})
+    seen = set()
+    n_dup = 0
+    for row in sites.fetchall():
+        s = dict(zip(cols, row))
+        ens_id = ens_of_addr.get((s["district"], s["address"]))
+        if ens_id is None:
+            continue
+        vals = site_consumption(s)
+        key = (ens_id, s["year"], s["source_url"], tuple(sorted((t, w, round(v)) for t, w, v in vals)))
+        if vals and key in seen:
+            n_dup += 1
+            continue
+        seen.add(key)
+        for t, w, v in vals:
+            a = agg[(ens_id, s["year"], t, w)]
+            a["kwh"] += v
+            a["rows"] += 1
+            a["urls"].add(s["source_url"])
+            a["district"] = s["district"]
+    cur = con.cursor()
+    cur.execute("TRUNCATE core_bldg.district_energy_relation_bldg_ens, "
+                "core_bldg.district_energy_consumption_ensemble RESTART IDENTITY")
+    copy_rows(cur, "district_energy_relation_bldg_ens",
+              ["ens_id", "bldg_uuid", "district", "addresses", "match_methods", "source", "created_on"], rel_rows)
+    copy_rows(cur, "district_energy_consumption_ensemble",
+              ["ens_id", "year", "energy_type", "weather_normalised", "consumption", "district", "n_source_rows",
+               "source", "source_url", "created_on"],
+              [{"ens_id": k[0], "year": k[1], "energy_type": k[2], "weather_normalised": k[3],
+                "consumption": round(a["kwh"], 1), "district": a["district"], "n_source_rows": a["rows"],
+                "source": f"Bezirksamt {a['district']}, Veröffentlichung Energieverbrauch bezirklicher Gebäude "
+                          "nach EWG Bln", "source_url": " | ".join(sorted(a["urls"])), "created_on": today}
+               for k, a in sorted(agg.items())])
+    for t, c in ENS_COMMENTS.items():
+        cur.execute(f"COMMENT ON TABLE core_bldg.{t} IS " + sql.quote(c + f" Stand {today}."))
+    con.commit()
+    print(f"Ensembles: {len(groups)}, Gebäude {len(rel_rows)}, Verbrauchszeilen {len(agg)}, "
+          f"doppelte Quellzeilen übersprungen {n_dup}")
+
+
 # ---------------------------------------------------------------- Hauptprogramm
 
 def dsn_from_env_file() -> str:
@@ -956,7 +1111,19 @@ def main():
     ap.add_argument("--neu-laden", action="store_true", help="Downloads erneuern")
     ap.add_argument("--neu-anlegen", action="store_true", help="Tabellen löschen und neu anlegen (alle Bezirke weg)")
     ap.add_argument("--nur-dateien", action="store_true", help="nur herunterladen, lesen und berichten")
+    ap.add_argument("--nur-ensembles", action="store_true",
+                    help="nichts laden, nur Ensemble-Tabellen aus den vorhandenen Daten neu bilden")
     a = ap.parse_args()
+    if a.nur_ensembles:
+        tunnel = open_vps_tunnel() if a.vps else None
+        dsn = a.dsn or (f"postgresql://postgres@127.0.0.1:{VPS_LOCAL_PORT}/enpageo" if a.vps else dsn_from_env_file())
+        try:
+            with psycopg.connect(dsn) as con:
+                build_ensembles(con)
+        finally:
+            if tunnel:
+                tunnel.terminate()
+        return
     if not a.bezirk and not a.alle:
         ap.error("--bezirk oder --alle angeben")
 
@@ -1034,6 +1201,7 @@ def main():
             finally:
                 if match_dsn:
                     mcon.close()
+            build_ensembles(con)
             print("geschrieben:", "VPS" if a.vps else dsn.split("@")[-1])
     finally:
         if tunnel:

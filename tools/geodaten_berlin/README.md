@@ -63,6 +63,16 @@ Spaltenerkennung (`column_role`) anpassen.
 | `district_energy_building_master` | Gebäude-Stammdaten (bisher nur Pankow) |
 | `district_energy_total_senate` | Jahressummen je Bezirk laut Senatsübersicht (Wärme witterungsbereinigt, Strom) |
 
+| `district_energy_consumption_ensemble` | Verbrauch je Ensemble × Jahr × Energieträger in kWh/a, Aufbau wie `emc.consumption_ensemble` (+ `district`, `n_source_rows`, `source`, `source_url`, `created_on`) |
+| `district_energy_relation_bldg_ens` | `ens_id` ↔ `bldg_uuid`, Aufbau wie `emc.relation_bldg_ens` (+ `district`, `addresses`, `match_methods`, `source`, `created_on`) |
+
+**Ensembles:** alle Adressen und Gebäude, die über die Adresszuordnung zusammenhängen (eine Adresse mit mehreren
+Gebäuden, ein Gebäude unter mehreren Adress-Schreibweisen). `ens_id` = amtliche Bezirksnummer × 100000 + laufende
+Nummer (z. B. Pankow 300001 ff.), keine Überschneidung mit `emc.ens_id`. Die IDs werden bei jedem Lauf neu vergeben,
+nicht dauerhaft speichern. `energy_type` wie emc: `dh`, `gas`, `oil`, `elec`, `hp` (Strom für Wärme), dazu `heat`
+(Wärme mit unbekanntem/gemischtem Träger). Beide Tabellen werden nach jedem Import über alle Bezirke neu gebildet,
+einzeln mit `--nur-ensembles` (lokal oder mit `--vps`).
+
 Ein Lauf ersetzt nur die Zeilen der geladenen Bezirke. Die VPS-DB hat kein `emc.address`; mit `--vps` läuft die
 Adresszuordnung deshalb gegen die lokale DB (gleiche Gebäude-IDs).
 
