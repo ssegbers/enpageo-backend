@@ -675,7 +675,9 @@ def norm_street(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s)
 
 
-ADDR_RE = re.compile(r"^(?P<street>.*?[A-Za-zÄÖÜäöüß.\)])\s+(?P<nums>\d+.*)$")
+# Hausnummer = erste Zahl, die nicht Teil des Straßennamens ist ("Straße des 17. Juni 31": 17. ist Ordinalzahl)
+ADDR_RE = re.compile(r"^(?P<street>.*?[A-Za-zÄÖÜäöüß.\)\d])\s+(?P<nums>\d+(?!\d)(?!\.\s*[A-Za-zÄÖÜäöü]).*)$")
+NUMBERED_STREET = re.compile(r"^(stra(?:ss|ß)e|str\.)\s*(\d+)\s+nr\.?\s*(?=\d)", re.I)  # "Straße 3 Nr. 21"
 
 
 def parse_address(addr: str | None) -> list[tuple[str, int, str | None]]:
@@ -684,7 +686,8 @@ def parse_address(addr: str | None) -> list[tuple[str, int, str | None]]:
     if not addr:
         return []
     addr = re.sub(r"\(.*?\)", "", addr)
-    addr = re.sub(r"(?<=[a-zß.])(?=\d)", " ", addr)  # 'Heckerdamm210' -> 'Heckerdamm 210'
+    addr = NUMBERED_STREET.sub(lambda m: f"Straße{m.group(2)} ", addr.strip())  # -> "Straße3 21"
+    addr = re.sub(r"(?<=[a-zß.])(?=\d)(?<!Straße)", " ", addr)  # 'Heckerdamm210' -> 'Heckerdamm 210'
     out, street = [], None
     for part in re.split(r"\s*[/,;]\s*|\s+u\.\s+|\s+und\s+", addr):
         part = part.strip()
@@ -710,7 +713,8 @@ def parse_address(addr: str | None) -> list[tuple[str, int, str | None]]:
     return out
 
 
-def match_addresses(con, district: str, addresses: dict[str, str | None]) -> list[dict]:
+def match_addresses(con, district: str, addresses: dict[str, str | None],
+                    names: dict[str, set] | None = None) -> list[dict]:
     """addresses: Originaladresse -> PLZ (oder None). Liefert Zuordnungszeilen."""
     cur = con.cursor()
     cur.execute("""SELECT a.street_name, a.house_no, lower(coalesce(a.house_no_suffix,'')), a.pca_id,
@@ -787,7 +791,113 @@ def match_addresses(con, district: str, addresses: dict[str, str | None]) -> lis
         if r["address"] not in has_bldg and r["method"].startswith("adresse"):
             r["method"] = "adresse_ohne_gebaeude"
         result.append(dict(r, district=district))
+    # Rest: Lagebezeichnung des Gebäudes, dann Name der Einrichtung (z. B. "Rathaus Schöneberg", "John-F.-Kennedy-Platz")
+    open_addrs = [r["address"] for r in result if not r["building_uuid"]]
+    if open_addrs:
+        extra = match_by_lage_or_name(cur, district, open_addrs, names or {})
+        for r in result:
+            if not r["building_uuid"] and r["address"] in extra:
+                r["_replace"] = True
+        result = [r for r in result if not r.get("_replace")]
+        for addr, hits in extra.items():
+            result += [{"address": addr, "building_uuid": u, "address_id": None, "method": m, "district": district}
+                       for u, m in hits]
     return result
+
+
+GENERIC_NAMES = re.compile(r"^(sporthalle|turnhalle|kita|kindertagesstaette|schule|grundschule|verwaltungsgebaeude|"
+                           r"buerogebaeude|wohnhaus|garage|lager|werkstatt|umformer|trafo|halle)$")
+
+
+def norm_name(s: str) -> str:
+    """Einrichtungsname vergleichbar machen: Kürzel wie 'G25', 'Y16', '083-05', 'S06-G40' und Klammern weg."""
+    f = fold(s)
+    f = re.sub(r"\(.*?\)", " ", f)
+    f = re.sub(r"^(\s*[a-z]{0,2}\d{1,3}[a-z]?(-[a-z]?\d{1,3})?\s+)+", "", f)
+    f = re.sub(r"[^a-z0-9 ]+", " ", f)
+    return re.sub(r"\s+", " ", f).strip()
+
+
+def match_by_lage_or_name(cur, district: str, addresses: list[str],
+                          names: dict[str, set]) -> dict[str, list[tuple[str, str]]]:
+    """Fallback für Adressen ohne Treffer in emc.address. Nur Gebäude des Bezirks (ALKIS-Kennung DEBEnn…).
+    1. Lagebezeichnung emc.building.namlag (Gebäude, deren Adresse in emc.address fehlt) -> method 'lage'
+    2. Gebäudename emc.building.nam gegen den Namen der Einrichtung, eindeutig, bevorzugt an derselben Straße
+       -> method 'name' (alle Gebäude mit diesem Namen, z. B. mehrere Häuser einer Schule)"""
+    no = DISTRICT_NO.get(district)
+    if not no:
+        return {}
+    cur.execute("SELECT uuid, namlag, nam FROM emc.building WHERE uuid LIKE %s AND (namlag IS NOT NULL OR nam IS NOT NULL)",
+                (f"DEBE{no:02d}%",))
+    lage_idx, named = defaultdict(set), []
+    for uuid, namlag, nam in cur.fetchall():
+        for street, hno, suf in parse_address(namlag):
+            lage_idx[(street, hno, suf or "")].add(uuid)
+        if nam:
+            nn = norm_name(nam)
+            if len(nn) >= 8 and not GENERIC_NAMES.match(nn):
+                named.append((uuid, nn, norm_street(namlag or "")))
+    name_count = defaultdict(int)
+    for _u, nn, _l in named:
+        name_count[nn] += 1
+    named = [x for x in named if name_count[x[1]] <= 3]  # Gattungsnamen ("Jugendfreizeitstätte") raus
+    cur.execute("SELECT street_name, address_id FROM emc.address WHERE district_name = %s AND street_name IS NOT NULL",
+                (district,))
+    street_addr = defaultdict(list)
+    for s, aid in cur.fetchall():
+        street_addr[norm_street(s)].append(aid)
+    branch = re.compile(r"\bfil\b|filiale|neubau|baustrom|container|provisorium")
+
+    def near_street(uuid: str, street: str) -> bool:
+        aids = [a for k, v in street_addr.items() if k.startswith(street) for a in v] if len(street) >= 5 else []
+        if not aids:
+            return False
+        cur.execute("""SELECT EXISTS (SELECT 1 FROM emc.address a JOIN emc.building b ON b.uuid = %s
+                                      WHERE a.address_id = ANY(%s) AND ST_DWithin(a.geom, b.geom, 300))""",
+                    (uuid, aids))
+        return cur.fetchone()[0]
+
+    out = {}
+    for addr in addresses:
+        parts = parse_address(addr)
+        pseudo = re.search(r"\d\s*[yz]\b|\b[89]\d{3}\b", addr, re.I) is not None  # Zählerstandorte
+        hits = set()
+        for street, hno, suf in parts:
+            if suf in ("y", "z"):
+                continue
+            hits |= lage_idx.get((street, hno, suf or ""), set())
+        if hits:
+            out[addr] = [(u, "lage") for u in sorted(hits)]
+            continue
+        if pseudo:
+            continue
+        street = parts[0][0] if parts else norm_street(re.split(r"\s+\d", addr, maxsplit=1)[0])
+        best, best_score = {}, 0.0
+        for fac in names.get(addr, ()):
+            fn = norm_name(fac)
+            if len(fn) < 8:
+                continue
+            for uuid, nn, lage in named:
+                exact = nn == fn or (len(nn) >= 12 and nn in fn) or (len(fn) >= 12 and fn in nn)
+                score = 1.0 if exact else difflib.SequenceMatcher(None, fn, nn).ratio()
+                same_street = len(street) >= 5 and lage.startswith(street)
+                if not exact and (score < 0.88 or not same_street):
+                    continue  # unscharfe Namen nur an derselben Straße
+                if branch.search(fn) and not branch.search(nn):
+                    continue  # Filiale/Neubau/Container ist nicht das Hauptgebäude
+                score += 0.5 if same_street else 0.0
+                if score > best_score + 1e-9:
+                    best, best_score = {nn: {uuid}}, score
+                elif abs(score - best_score) < 1e-9:
+                    best.setdefault(nn, set()).add(uuid)
+        if len(best) != 1:
+            continue
+        uuids = sorted(next(iter(best.values())))
+        if best_score > 1.2:  # gleiche Straße (+0,5), Name exakt oder sehr ähnlich
+            out[addr] = [(u, "name") for u in uuids]
+        elif all(near_street(u, street) for u in uuids):
+            out[addr] = [(u, "name_naehe") for u in uuids]  # andere Straße, aber <= 300 m entfernt
+    return out
 
 
 # ---------------------------------------------------------------- Schreiben
@@ -1199,11 +1309,15 @@ def main():
             try:
                 for b, (docs, sites, meters, master) in results.items():
                     addrs: dict[str, str | None] = {}
+                    names: dict[str, set] = defaultdict(set)
                     for r in master + meters + sites:
                         if r.get("address"):
                             if not addrs.get(r["address"]):
                                 addrs[r["address"]] = r.get("plz") or None
-                    links = match_addresses(mcon, b, addrs)
+                            for k in ("name", "building_name", "meter_name"):
+                                if r.get(k):
+                                    names[r["address"]].add(r[k])
+                    links = match_addresses(mcon, b, addrs, names)
                     if match_dsn:  # Gebäude-IDs müssen in der Ziel-DB existieren
                         uuids = list({r["building_uuid"] for r in links if r["building_uuid"]})
                         known = {u for (u,) in con.execute("SELECT uuid FROM emc.building WHERE uuid = ANY(%s)",

@@ -36,11 +36,25 @@ Neueste Einträge unten je Abschnitt.
   Senatssumme folgt der Wärmespalte. Gas nur 2022 – Provisorium oder Fehler in der Quelle? Ebenso 2022: Storkower
   Str. 139 e (Gas 33.118, Wärme 0) und Mendelssohnstr. 10 (Gas 77, Wärme 0).
 - Wärme ohne eindeutigen Träger heißt `heat` (z. B. "Fernwärme, Gas", Wärmepumpe, BHKW).
-- **Nicht in den Ensembles, weil kein Gebäude gefunden (echte Gebäude, nicht nur Beleuchtung/Brunnen):**
-  Rathaus Schöneberg ("John-F.-Kennedy-Platz", keine Hausnummer, 5,6 GWh 2022), Campus Schöneberger Linse
-  (Tempelhofer Weg 62), G25 Carl-Humann-Grundschule (Scherenbergstr. 7), Sportplatz Rennbahnstr. 48,
-  Mitte: Sporthalle Neue Roßstr. 5, Revierunterkunft Str. des 17. Juni 31, Stadion Rehberge ("VolksparkRehberge").
-  Anteil am Verbrauch ohne Gebäude je Bezirk 0,1–2,6 %, Tempelhof-Schöneberg 8,6 % (wegen Rathaus).
+- **Zuordnung über Lage oder Namen (seit 06.12.2026)**, wenn die Adresse in `emc.address` nicht gefunden wird
+  (`method` in `district_energy_address_building`):
+  - `lage`: Straße + Hausnummer aus `emc.building.namlag` (Gebäude ohne Eintrag in der Adresstabelle).
+  - `name`: Name der Einrichtung = `emc.building.nam`, Gebäude an derselben Straße.
+  - `name_naehe`: Name exakt gleich, Gebäude an anderer Straße, aber höchstens 300 m von der genannten Straße.
+    **Bitte prüfen**, ob es wirklich derselbe Standort ist: Rathaus Schöneberg (John-F.-Kennedy-Platz -> Am Rathaus 9),
+    Carl-Humann-Grundschule (Scherenbergstr. 7 -> Stahlheimer Str. 22), Rosa-Luxemburg-Gymnasium (Borkumstr. 16 ->
+    Kissingenstr. 12), Tesla-Schule (Conrad-Blenkle-Str. 52-57 -> Rudi-Arndt-Str.), Adam-Ries-Schule (Gensinger
+    Str. 120 -> Alt-Friedrichsfelde 66), Charlotte-Salomon-Grundschule (Kreuzbergstr. 16 -> Großbeerenstr. 40),
+    Kiekemal-Grundschule (Lehnitzstr. 138 -> Bütower Str. 16A), Gutshaus Steglitz (Wrangelstr. 1 -> Schloßstr. 48),
+    Thomas-Dehler-Bibliothek (Apostel-Paulus-Str. 10 -> Martin-Luther-Str.), Gartenarbeitsschule Sachsendamm
+    (-> Matthäifriedhofsweg 15).
+  - Nicht über Namen: Zählerstandorte (y/z, Nummer ≥ 8000), Gebäudenamen, die im Bezirk mehr als dreimal vorkommen
+    ("Jugendfreizeitstätte"), Filiale/Neubau/Container auf ein Hauptgebäude.
+- **Adresszerlegung korrigiert:** "Straße des 17. Juni 31" las 17 als Hausnummer (12 falsche Gebäude in Mitte),
+  "Straße 3 Nr. 21" las 3 als Hausnummer (Lichtenberg, Pankow).
+- **Weiterhin ohne Gebäude** u. a.: Campus Schöneberger Linse (Tempelhofer Weg 62 – das Gebäude mit dieser Lage
+  liegt laut ALKIS-Kennung in Neukölln), Sportplatz Rennbahnstr. 48, Stadion Rehberge ("VolksparkRehberge"),
+  Sporthalle Neue Roßstr. 5 (Mitte), Brunnen/Beleuchtung/Märkte.
 - Einrichtungen, die der Bezirk mit 0 oder "-" führt (vermietet, über Nachbargebäude versorgt), stehen nur in
   `district_energy_site_year`, nicht in den Ensembles (betraf 53 Ensembles).
 
