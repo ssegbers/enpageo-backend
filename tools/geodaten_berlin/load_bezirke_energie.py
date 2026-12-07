@@ -100,6 +100,10 @@ ADDRESS_OVERRIDES = {
     ("Pankow", "Rennbahnstr. 48"): "Rennbahnstraße 45",             # Stadion Rennbahnstraße, 13086 Weißensee
     ("Pankow", "Rennbahnstr. 45"): "Rennbahnstraße 45",
 }
+# Feste Gebäude (ALKIS-uuid) für Adressen, die über keine Regel eindeutig sind (von Steffi bestätigt, 07.12.2026)
+BUILDING_OVERRIDES = {
+    ("Tempelhof-Schöneberg", "Tempelhofer Weg 62"): ["DEBE08YYF0001Wlu"],  # Campus Schöneberger Linse, liegt in Neukölln
+}
 # Excel-Blätter je Bezirk (Regex auf den Blattnamen); sonst alle Blätter
 SHEETS = {"Pankow": r"^Verbrauchs", "Reinickendorf": r"^Aufteilung_Liegenschaften$"}
 
@@ -749,6 +753,10 @@ def match_addresses(con, district: str, addresses: dict[str, str | None],
 
     out = []
     for addr, plz in addresses.items():
+        if (district, addr) in BUILDING_OVERRIDES:
+            out += [{"address": addr, "building_uuid": u, "address_id": None, "method": "manuell"}
+                    for u in BUILDING_OVERRIDES[(district, addr)]]
+            continue
         manual = ADDRESS_OVERRIDES.get((district, addr))
         parts = parse_address(manual or addr)
         found = []
@@ -901,11 +909,14 @@ def match_by_lage_or_name(cur, district: str, addresses: list[str],
         if pseudo:
             continue
         # Grenzstraße: Gebäude mit dieser Lage im Nachbarbezirk (z. B. Tempelhofer Weg 62 liegt in Neukölln)
-        if parts and all(p[0] in street_addr for p in parts):
+        no_building = any(re.search(r"beleuchtung|brunnen|fontaene|wochenmarkt|markt|zaehler|ladesaeule|e-lade",
+                                    fold(n)) for n in names.get(addr, ()))
+        if parts and not no_building and all(p[0] in street_addr for p in parts):
             other = set()
             for street_, hno, suf in parts:
                 other |= berlin_lage_index(cur).get((street_, hno, suf or ""), set())
-            if other and len({u[:6] for u in other}) == 1:
+            # gleicher Straßenname gibt es in mehreren Bezirken: nur nahe an dieser Straße im eigenen Bezirk
+            if other and len({u[:6] for u in other}) == 1 and all(near_street(u, parts[0][0]) for u in other):
                 out[addr] = [(u, "lage_nachbarbezirk") for u in sorted(other)]
                 continue
         street = parts[0][0] if parts else norm_street(re.split(r"\s+\d", addr, maxsplit=1)[0])

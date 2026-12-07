@@ -56,8 +56,12 @@ Neueste Einträge unten je Abschnitt.
 - **Manuell zugeordnet (ADDRESS_OVERRIDES im Skript, von Steffi bestätigt 07.12.2026):** Stadion Rehberge
   ("VolksparkRehberge") -> Afrikanische Str. 45; Rennbahnstr. 45 und 48 -> Stadion Rennbahnstraße 45 (Gebäude zum
   Sportplatz 43 m vom Adresspunkt; ein zweites Sportplatzgebäude liegt 48 m entfernt und ist nicht zugeordnet).
-- **Nachbarbezirk (`lage_nachbarbezirk`):** Campus Schöneberger Linse, Tempelhofer Weg 62 (Tempelhof-Schöneberg) ->
-  Gebäude in Neukölln. Erlaubt nur, wenn die Straße auch im eigenen Bezirk vorkommt (Grenzstraße).
+- **Fest zugeordnet (BUILDING_OVERRIDES):** Campus Schöneberger Linse, Tempelhofer Weg 62 (Tempelhof-Schöneberg)
+  -> Gebäude DEBE08YYF0001Wlu in Neukölln (von Steffi bestätigt).
+- **Nachbarbezirk (`lage_nachbarbezirk`):** Lage eines Gebäudes im Nachbarbezirk nur, wenn es höchstens 300 m von
+  derselben Straße im eigenen Bezirk liegt (gleiche Straßennamen gibt es in mehreren Bezirken, z. B. Kastanienallee
+  in Pankow und Hellersdorf). Nicht für Beleuchtung, Brunnen, Märkte. **Bitte prüfen:** Röntgen-Schule (Bauphase),
+  Wildenbruchstr. 53 (Neukölln) -> Gebäude auf Treptower Seite (DEBE09YYP00001IB).
 - **Weiterhin ohne Gebäude** u. a.: Sporthalle Neue Roßstr. 5 (Mitte), Brunnen/Beleuchtung/Märkte.
 - Einrichtungen, die der Bezirk mit 0 oder "-" führt (vermietet, über Nachbargebäude versorgt), stehen nur in
   `district_energy_site_year`, nicht in den Ensembles (betraf 53 Ensembles).
