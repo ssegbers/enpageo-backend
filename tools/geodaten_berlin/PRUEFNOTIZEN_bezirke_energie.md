@@ -14,10 +14,11 @@ Neueste Einträge unten je Abschnitt.
 - **Gesamtspalte selbst gerechnet.** `total_kwh` = Wärme + Strom; die veröffentlichte Gesamtspalte steht in
   `total_kwh_reported`, Abweichungen in `total_reported_deviates`.
 
-- **Gemessen oder witterungsbereinigt.** Nennt eine Quelle beides (z. B. Mitte), steht die gemessene Wärme in
-  `heat_kwh` und die bereinigte in `heat_weather_corrected_kwh`. Nennt sie nur die bereinigte (Lichtenberg, Spandau,
+- **Gemessen oder witterungsbereinigt (korrigiert 07.12.2026).** `heat_kwh` enthält nur gemessene Wärme,
+  `heat_weather_corrected_kwh` nur witterungsbereinigte. Nennt eine Quelle nur die bereinigte (Lichtenberg, Spandau,
   Steglitz-Zehlendorf, Neukölln, Tempelhof-Schöneberg, Reinickendorf, Friedrichshain-Kreuzberg, Marzahn-H. ab 2021),
-  steht diese in beiden Spalten. Für Vergleiche zwischen Bezirken also `heat_weather_corrected_kwh` nehmen, wo gefüllt.
+  ist `heat_kwh` leer. Summen getrennt: `total_kwh` (gemessen) und `total_weather_corrected_kwh` (bereinigt), nie
+  gemischt. Für Vergleiche zwischen Bezirken `heat_weather_corrected_kwh` nehmen, wo gefüllt.
 - **Wärmepumpenstrom getrennt.** "Strom für die Wärmebereitstellung" (Spandau, Lichtenberg) steht in
   `electricity_for_heat_kwh` und nicht in `electricity_kwh`/`total_kwh`. Unklar, ob der Bezirk ihn im
   Stromverbrauch schon mitzählt.
@@ -52,9 +53,12 @@ Neueste Einträge unten je Abschnitt.
     ("Jugendfreizeitstätte"), Filiale/Neubau/Container auf ein Hauptgebäude.
 - **Adresszerlegung korrigiert:** "Straße des 17. Juni 31" las 17 als Hausnummer (12 falsche Gebäude in Mitte),
   "Straße 3 Nr. 21" las 3 als Hausnummer (Lichtenberg, Pankow).
-- **Weiterhin ohne Gebäude** u. a.: Campus Schöneberger Linse (Tempelhofer Weg 62 – das Gebäude mit dieser Lage
-  liegt laut ALKIS-Kennung in Neukölln), Sportplatz Rennbahnstr. 48, Stadion Rehberge ("VolksparkRehberge"),
-  Sporthalle Neue Roßstr. 5 (Mitte), Brunnen/Beleuchtung/Märkte.
+- **Manuell zugeordnet (ADDRESS_OVERRIDES im Skript, von Steffi bestätigt 07.12.2026):** Stadion Rehberge
+  ("VolksparkRehberge") -> Afrikanische Str. 45; Rennbahnstr. 45 und 48 -> Stadion Rennbahnstraße 45 (Gebäude zum
+  Sportplatz 43 m vom Adresspunkt; ein zweites Sportplatzgebäude liegt 48 m entfernt und ist nicht zugeordnet).
+- **Nachbarbezirk (`lage_nachbarbezirk`):** Campus Schöneberger Linse, Tempelhofer Weg 62 (Tempelhof-Schöneberg) ->
+  Gebäude in Neukölln. Erlaubt nur, wenn die Straße auch im eigenen Bezirk vorkommt (Grenzstraße).
+- **Weiterhin ohne Gebäude** u. a.: Sporthalle Neue Roßstr. 5 (Mitte), Brunnen/Beleuchtung/Märkte.
 - Einrichtungen, die der Bezirk mit 0 oder "-" führt (vermietet, über Nachbargebäude versorgt), stehen nur in
   `district_energy_site_year`, nicht in den Ensembles (betraf 53 Ensembles).
 

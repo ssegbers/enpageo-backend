@@ -93,6 +93,13 @@ EXTRA_DOCS = {
         "/ba-reinickendorf/politik-und-verwaltung/bezirksamt/bildung-sport-kultur-und-fm/"
         "bezirksamt_reinickendorf_anlage_energiebericht_2018-2024.xlsx"],
 }
+# Adressen der Quelle, die nicht auflösbar sind -> richtige Adresse (von Steffi bestätigt, 07.12.2026).
+# Für diese Einträge darf das nächste Gebäude bis 60 m entfernt liegen, auch in einem anderen Baublock.
+ADDRESS_OVERRIDES = {
+    ("Mitte", "VolksparkRehberge"): "Afrikanische Straße 45",       # Stadion Rehberge
+    ("Pankow", "Rennbahnstr. 48"): "Rennbahnstraße 45",             # Stadion Rennbahnstraße, 13086 Weißensee
+    ("Pankow", "Rennbahnstr. 45"): "Rennbahnstraße 45",
+}
 # Excel-Blätter je Bezirk (Regex auf den Blattnamen); sonst alle Blätter
 SHEETS = {"Pankow": r"^Verbrauchs", "Reinickendorf": r"^Aufteilung_Liegenschaften$"}
 
@@ -486,7 +493,7 @@ def parse_document(doc: Doc, sheet_re: str | None) -> None:
         raw_heat = any(r[0] == "heat_kwh" and not r[3] for r in roles.values())  # gemessene Wärme vorhanden?
         if any(r[3] for r in roles.values() if r[0] == "heat_kwh") and not raw_heat:
             doc.weather_corrected = True
-        doc.has_heat_column = any(r[0] == "heat_kwh" for r in roles.values())
+        doc.has_heat_column = raw_heat
         last_addr = last_plz = None
         for row in table[start:]:
             get = lambda kind: [row[c] for c, r in roles.items() if r[0] == kind and c < len(row)]  # noqa: E731
@@ -513,7 +520,7 @@ def parse_document(doc: Doc, sheet_re: str | None) -> None:
                     continue
                 targets = [role]
                 if role == "heat_kwh" and wb:  # witterungsbereinigt: eigene Spalte, heat_kwh nur ohne gemessene Wärme
-                    targets = ["heat_weather_corrected_kwh"] + ([] if raw_heat else ["heat_kwh"])
+                    targets = ["heat_weather_corrected_kwh"]  # nie in heat_kwh: das ist nur gemessene Wärme
                 for t in targets:
                     values[y][t] = values[y].get(t, 0.0) + v * factor
             if not addr and not name:
@@ -564,10 +571,14 @@ def finish(r: dict, doc: Doc) -> dict:
     carriers = [r.get(k) for k in ("district_heat_kwh", "gas_kwh", "oil_kwh")]
     if not doc.has_heat_column and any(v is not None for v in carriers):  # nur ohne eigene Wärmespalte
         r["heat_kwh"] = sum(v or 0.0 for v in carriers)
-    r["total_kwh"] = (r.get("heat_kwh") or 0.0) + (r.get("electricity_kwh") or 0.0)
+    heat, heat_wb, el = r.get("heat_kwh"), r.get("heat_weather_corrected_kwh"), r.get("electricity_kwh") or 0.0
+    # Summen nie gemischt: gemessen = gemessene Wärme + Strom, bereinigt = bereinigte Wärme + Strom
+    r["total_kwh"] = None if heat is None and heat_wb is not None else (heat or 0.0) + el
+    r["total_weather_corrected_kwh"] = heat_wb + el if heat_wb is not None else None
     rep = r.get("total_kwh_reported")
-    r["total_reported_deviates"] = rep is not None and abs(rep - r["total_kwh"]) > 1.0
-    r["heat_weather_corrected"] = bool(doc.weather_corrected)
+    ref = r["total_kwh"] if r["total_kwh"] is not None else r["total_weather_corrected_kwh"]
+    r["total_reported_deviates"] = rep is not None and ref is not None and abs(rep - ref) > 1.0
+    r["heat_weather_corrected"] = heat_wb is not None
     r["source_url"], r["source_format"], r["district"] = doc.url, doc.fmt, doc.district
     return r
 
@@ -738,10 +749,11 @@ def match_addresses(con, district: str, addresses: dict[str, str | None],
 
     out = []
     for addr, plz in addresses.items():
-        parts = parse_address(addr)
+        manual = ADDRESS_OVERRIDES.get((district, addr))
+        parts = parse_address(manual or addr)
         found = []
         for street, hno, suf in parts:
-            method = "adresse"
+            method = "manuell" if manual else "adresse"
             if street not in streets and fuzzy(street):
                 street, method = fuzzy(street), "adresse_unscharf"
             hits = idx.get((street, hno, suf or ""))
@@ -768,12 +780,14 @@ def match_addresses(con, district: str, addresses: dict[str, str | None],
     # Adresspunkte ohne Gebäude-ID: nächstes Gebäude (<= 15 m, oder <= 60 m im selben Baublock)
     missing = [r for r in out if r["building_uuid"] is None and r["address_id"]]
     if missing:
+        manual_ids = [r["address_id"] for r in missing if r["method"].startswith("manuell")]
         cur.execute("""SELECT a.address_id, b.uuid FROM emc.address a
                        CROSS JOIN LATERAL (SELECT uuid FROM emc.building b
                                            WHERE ST_DWithin(b.geom, a.geom, 60)
-                                             AND (b.mostly_in_block = a.blk_id OR ST_DWithin(b.geom, a.geom, 15))
+                                             AND (b.mostly_in_block = a.blk_id OR ST_DWithin(b.geom, a.geom, 15)
+                                                  OR a.address_id = ANY(%s))
                                            ORDER BY ST_Distance(b.geom, a.geom) LIMIT 1) b
-                       WHERE a.address_id = ANY(%s)""", ([r["address_id"] for r in missing],))
+                       WHERE a.address_id = ANY(%s)""", (manual_ids, [r["address_id"] for r in missing]))
         geo = dict(cur.fetchall())
         for r in missing:
             if r["address_id"] in geo:
@@ -788,7 +802,7 @@ def match_addresses(con, district: str, addresses: dict[str, str | None],
         if r["building_uuid"] and key in seen:
             continue
         seen.add(key)
-        if r["address"] not in has_bldg and r["method"].startswith("adresse"):
+        if r["address"] not in has_bldg and r["method"].startswith(("adresse", "manuell")):
             r["method"] = "adresse_ohne_gebaeude"
         result.append(dict(r, district=district))
     # Rest: Lagebezeichnung des Gebäudes, dann Name der Einrichtung (z. B. "Rathaus Schöneberg", "John-F.-Kennedy-Platz")
@@ -816,6 +830,21 @@ def norm_name(s: str) -> str:
     f = re.sub(r"^(\s*[a-z]{0,2}\d{1,3}[a-z]?(-[a-z]?\d{1,3})?\s+)+", "", f)
     f = re.sub(r"[^a-z0-9 ]+", " ", f)
     return re.sub(r"\s+", " ", f).strip()
+
+
+_BERLIN_LAGE: dict | None = None
+
+
+def berlin_lage_index(cur) -> dict:
+    """(Straße, Nr., Zusatz) -> Gebäude aus emc.building.namlag für ganz Berlin (einmal je Lauf)."""
+    global _BERLIN_LAGE
+    if _BERLIN_LAGE is None:
+        _BERLIN_LAGE = defaultdict(set)
+        cur.execute("SELECT uuid, namlag FROM emc.building WHERE namlag IS NOT NULL")
+        for uuid, namlag in cur.fetchall():
+            for street, hno, suf in parse_address(namlag):
+                _BERLIN_LAGE[(street, hno, suf or "")].add(uuid)
+    return _BERLIN_LAGE
 
 
 def match_by_lage_or_name(cur, district: str, addresses: list[str],
@@ -871,6 +900,14 @@ def match_by_lage_or_name(cur, district: str, addresses: list[str],
             continue
         if pseudo:
             continue
+        # Grenzstraße: Gebäude mit dieser Lage im Nachbarbezirk (z. B. Tempelhofer Weg 62 liegt in Neukölln)
+        if parts and all(p[0] in street_addr for p in parts):
+            other = set()
+            for street_, hno, suf in parts:
+                other |= berlin_lage_index(cur).get((street_, hno, suf or ""), set())
+            if other and len({u[:6] for u in other}) == 1:
+                out[addr] = [(u, "lage_nachbarbezirk") for u in sorted(other)]
+                continue
         street = parts[0][0] if parts else norm_street(re.split(r"\s+\d", addr, maxsplit=1)[0])
         best, best_score = {}, 0.0
         for fac in names.get(addr, ()):
@@ -911,13 +948,14 @@ CREATE TABLE IF NOT EXISTS core_bldg.district_energy_site_year (
     id serial PRIMARY KEY, district text NOT NULL, year int NOT NULL, row_no int NOT NULL, name text, address text,
     plz text, floor_area_m2 double precision, heat_medium text, heat_kwh double precision, district_heat_kwh double precision, gas_kwh double precision,
     oil_kwh double precision, electricity_kwh double precision, electricity_for_heat_kwh double precision,
-    heat_weather_corrected_kwh double precision,
+    heat_weather_corrected_kwh double precision, total_weather_corrected_kwh double precision,
     total_kwh double precision,
     total_kwh_reported double precision, total_reported_deviates boolean, heat_weather_corrected boolean,
     comment text, source_format text, source_url text);
 ALTER TABLE core_bldg.district_energy_site_year ADD COLUMN IF NOT EXISTS electricity_for_heat_kwh double precision;
 ALTER TABLE core_bldg.district_energy_site_year ADD COLUMN IF NOT EXISTS floor_area_m2 double precision;
 ALTER TABLE core_bldg.district_energy_site_year ADD COLUMN IF NOT EXISTS heat_weather_corrected_kwh double precision;
+ALTER TABLE core_bldg.district_energy_site_year ADD COLUMN IF NOT EXISTS total_weather_corrected_kwh double precision;
 CREATE INDEX IF NOT EXISTS district_energy_site_year_dy ON core_bldg.district_energy_site_year (district, year);
 CREATE INDEX IF NOT EXISTS district_energy_site_year_addr ON core_bldg.district_energy_site_year (district, address);
 CREATE TABLE IF NOT EXISTS core_bldg.district_energy_address_building (
@@ -946,12 +984,13 @@ COMMENTS = {
                               "Einlesens (load_bezirke_energie.py). Status != ok heißt: Dokument von Hand ansehen.",
     "district_energy_site_year": "Energieverbrauch bezirklicher Gebäude (EWG Bln) je Bezirk, Einrichtung/Zählerstelle "
                                  "und Jahr, kWh/a, aus den Veröffentlichungen der Bezirksämter (PDF/CSV/Excel). "
-                                 "heat_weather_corrected_kwh = witterungsbereinigte Wärme, wo veröffentlicht (heat_kwh ist dann die "
-                                 "gemessene, falls die Quelle beide nennt). floor_area_m2 = Fläche, wie die Quelle sie nennt (meist NGF), nur wo veröffentlicht. "
-                                 "heat_kwh = Wärme gesamt (falls nicht angegeben: Fernwärme+Gas+Öl), total_kwh = "
-                                 "Wärme + Strom (selbst gerechnet; Strom für Wärmepumpen o. ä. steht getrennt in electricity_for_heat_kwh), total_kwh_reported = veröffentlichte Gesamtspalte. "
-                                 "heat_weather_corrected nur, wenn die Quelle es ausweist. Mehrere Zeilen je Adresse = "
-                                 "mehrere Zähler. Gebäude: district_energy_address_building.",
+                                 "heat_kwh = gemessene (nicht bereinigte) Wärme, falls nicht angegeben Fernwärme+Gas+Öl; "
+                                 "heat_weather_corrected_kwh = witterungsbereinigte Wärme, nur wo die Quelle sie so ausweist "
+                                 "(nie in heat_kwh). total_kwh = heat_kwh + Strom, total_weather_corrected_kwh = "
+                                 "heat_weather_corrected_kwh + Strom (beide selbst gerechnet, nie gemischt; Strom für "
+                                 "Wärmepumpen steht getrennt in electricity_for_heat_kwh). total_kwh_reported = "
+                                 "veröffentlichte Gesamtspalte. floor_area_m2 = Fläche laut Quelle (meist NGF). Mehrere Zeilen "
+                                 "je Adresse = mehrere Zähler. Gebäude: district_energy_address_building.",
     "district_energy_address_building": "Adressen der Bezirks-Energietabellen -> emc.building über emc.address "
                                         "(gleicher Bezirk, Hausnummernbereiche aufgelöst). method: adresse | "
                                         "adresse_ohne_zusatz | adresse_unscharf (Straßenname mit Schreibfehler) | "
@@ -991,7 +1030,7 @@ def write(con, district: str, docs: list[Doc], sites: list[dict], links: list[di
     copy_rows(cur, "district_energy_site_year",
               ["district", "year", "row_no", "name", "address", "plz", "floor_area_m2", "heat_medium", "heat_kwh", "district_heat_kwh",
                "gas_kwh", "oil_kwh", "electricity_kwh", "electricity_for_heat_kwh",
-               "heat_weather_corrected_kwh", "total_kwh", "total_kwh_reported", "total_reported_deviates",
+               "heat_weather_corrected_kwh", "total_kwh", "total_weather_corrected_kwh", "total_kwh_reported", "total_reported_deviates",
                "heat_weather_corrected", "comment", "source_format", "source_url"], sites)
     copy_rows(cur, "district_energy_address_building",
               ["district", "address", "building_uuid", "address_id", "method"], links)
@@ -1054,7 +1093,7 @@ def heat_type(medium: str | None) -> str:
 def site_consumption(s: dict) -> list[tuple[str, bool, float]]:
     """Zeile aus district_energy_site_year -> [(energy_type, weather_normalised, kWh)]."""
     out = []
-    wb = bool(s["heat_weather_corrected"])
+    wb = False  # heat_kwh und Träger sind gemessene Werte; bereinigte Wärme nur aus heat_weather_corrected_kwh
     carriers = [("dh", s["district_heat_kwh"]), ("gas", s["gas_kwh"]), ("oil", s["oil_kwh"])]
     carrier_sum = sum(v or 0 for _, v in carriers)
     if any(v is not None for _, v in carriers):
@@ -1065,7 +1104,7 @@ def site_consumption(s: dict) -> list[tuple[str, bool, float]]:
                         wb, rest))
     elif s["heat_kwh"]:
         out.append((heat_type(s["heat_medium"]), wb, s["heat_kwh"]))
-    if s["heat_weather_corrected_kwh"] and not wb:  # Quelle nennt gemessen und bereinigt (z. B. Mitte)
+    if s["heat_weather_corrected_kwh"]:
         out.append((heat_type(s["heat_medium"]), True, s["heat_weather_corrected_kwh"]))
     if s["electricity_kwh"]:
         out.append(("elec", False, s["electricity_kwh"]))
