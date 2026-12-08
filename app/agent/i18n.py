@@ -431,6 +431,9 @@ PATTERNS = [
      lambda m: f"The {m.group(1)}{' units shown' if m.group(2) else ' units'} have an estimated total cooling capacity "
                f"of {m.group(3).replace('.', ',')} kW (± {m.group(4).replace('.', ',')} kW, standard deviations "
                f"assumed independent)."),
+    (re.compile(r"^Nicht unterstützte Angabe ignoriert: (.+); gesucht wurde in der gezeichneten Fläche bzw\. im "
+                r"sichtbaren Kartenausschnitt\.$"),
+     lambda m: f"Unsupported input ignored: {m.group(1)}; the search used the drawn area or the visible map view."),
     (re.compile(r"^(\d+) von (\d+) Anlagen eingefärbt( \(größte nach Leistung\))?\.$"),
      lambda m: f"{m.group(1)} of {m.group(2)} units coloured{' (largest by capacity)' if m.group(3) else ''}."),
     (re.compile(r"^Simulierter Kältebedarf: (.+), SimStadt \+ EnergyPlus, Wetterjahr (.+); bisher nur für das Gebiet (.+) "
