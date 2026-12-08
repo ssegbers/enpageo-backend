@@ -1386,7 +1386,32 @@ def _execute_find_parcels(db: Session, bbox: str | None, polygon: dict | None = 
                                 "search_area_m2": _buffered_search_area_m2(db, polygon, buffer_distance_m) if polygon else None}}
 
 
+def _accepted(fn, tool_input: dict) -> tuple[dict, list[str]]:
+    """Drop arguments the function does not take (models sometimes add e.g. place= to a tool without it), so a call
+    does not crash with a TypeError; returns the kept arguments and the dropped names."""
+    import inspect
+    params = inspect.signature(fn).parameters
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return tool_input, []
+    kept = {k: v for k, v in tool_input.items() if k in params}
+    return kept, [k for k in tool_input if k not in params]
+
+
 def execute_tool(name: str, tool_input: dict, db: Session, bbox: str | None, polygon: dict | None = None) -> dict:
+    fn = {"find_buildings": _execute_find_buildings, "find_trees": _execute_find_trees,
+          "find_chillers": _execute_find_chillers, "find_parcels": _execute_find_parcels}.get(name)
+    if fn is not None:
+        kept, dropped = _accepted(fn, tool_input)
+        result = fn(db, bbox, polygon, **kept)
+        if dropped and isinstance(result.get("frame"), dict):
+            result["frame"]["notes"].append(
+                f"Nicht unterstützte Angabe ignoriert: {', '.join(dropped)}; gesucht wurde in der gezeichneten "
+                f"Fläche bzw. im sichtbaren Kartenausschnitt.")
+        return result
+    return _execute_other(name, tool_input, db, bbox, polygon)
+
+
+def _execute_other(name: str, tool_input: dict, db: Session, bbox: str | None, polygon: dict | None = None) -> dict:
     if name == "find_buildings":
         return _execute_find_buildings(db, bbox, polygon, **tool_input)
     if name == "find_trees":
