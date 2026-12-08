@@ -426,6 +426,11 @@ PATTERNS = [
      lambda m: f"{m.group(1)} buildings coloured{' (limit reached)' if m.group(2) else ''}; median {m.group(3)}, "
                f"10 %: {m.group(4)}, 90 %: {m.group(5)}"),
     (re.compile(r"^Änderung gegenüber (.+)$"), lambda m: f"Change vs. {tr(m.group(1))}"),
+    (re.compile(r"^Die (\d+)( angezeigten)? Anlagen haben zusammen geschätzt ([\d.]+) kW Kälteleistung \(± ([\d.]+) kW, "
+                r"Standardabweichungen als unabhängig angenommen\)\.$"),
+     lambda m: f"The {m.group(1)}{' units shown' if m.group(2) else ' units'} have an estimated total cooling capacity "
+               f"of {m.group(3).replace('.', ',')} kW (± {m.group(4).replace('.', ',')} kW, standard deviations "
+               f"assumed independent)."),
     (re.compile(r"^(\d+) von (\d+) Anlagen eingefärbt( \(größte nach Leistung\))?\.$"),
      lambda m: f"{m.group(1)} of {m.group(2)} units coloured{' (largest by capacity)' if m.group(3) else ''}."),
     (re.compile(r"^Simulierter Kältebedarf: (.+), SimStadt \+ EnergyPlus, Wetterjahr (.+); bisher nur für das Gebiet (.+) "

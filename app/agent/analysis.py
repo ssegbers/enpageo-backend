@@ -1401,6 +1401,9 @@ def color_chillers(db: Session, bbox: str | None, polygon: dict | None = None, *
                                 "shape_area": r.shape_area, "placement": r.placement, "value": val(r)}} for r in rows]
     notes = [f"{len(rows)} von {total} Anlagen eingefärbt" + (" (größte nach Leistung)" if total > len(rows) else "") + ".",
              CHILLER_CAPACITY_NOTE]
+    if rows:
+        from .tools import chiller_total_note
+        notes.insert(1, chiller_total_note([(r.capacity_kw, r.capacity_sd_kw) for r in rows], total))
     if metric in ("capacity_kw", "fans"):
         notes.append("Anlagen ohne erkannten Lüfter haben 0 kW: dort fehlt die Leistungsschätzung.")
     if categorical:
