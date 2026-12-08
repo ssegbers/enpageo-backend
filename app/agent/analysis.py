@@ -379,6 +379,13 @@ COLOR_METRICS = {
     "cooling_actual": ("cact.cooling_kwh_mean", "Kälteverbrauch (aus installierter Leistung)", "kWh/a", "cool",
                        ["chillers", "chiller_estimate"]),
     "electricity_demand_cooling": (cooling.ELEC, "Kältestrom bei Deckung des Bedarfs", "kWh/a", "cool", ["cooling_mockup"]),
+    # simulated by HfT Stuttgart (SimStadt + EnergyPlus), so far only for the case study area
+    "cooling_simulated": ("csim.yearly_cooling_kwh", "Kältebedarf simuliert (SimStadt/EnergyPlus)", "kWh/a", "cool",
+                          ["simstadt_hft"]),
+    "cooling_simulated_specific": ("csim.specific_cooling_kwh_m2", "spez. Kältebedarf simuliert (SimStadt/EnergyPlus)",
+                                   "kWh/(m²·a)", "cool", ["simstadt_hft"]),
+    "cooling_peak_simulated": ("csim.peak_cooling_kw", "Kühllast simuliert (SimStadt/EnergyPlus)", "kW", "cool",
+                               ["simstadt_hft"]),
     "heating_specific": ("e.cons_c2r2 / NULLIF(e.nrf_area, 0)", "spez. Heizwärmebedarf", "kWh/(m²·a)", "warm",
                          ["energymap_heating"]),
     "kww_heat_demand": ("kh.heat_dhw_kwh_a", "Wärmebedarf KWW (Heizung + Warmwasser)", "kWh/a", "warm", ["kww_heat"]),
@@ -435,6 +442,22 @@ COLOR_CHILLERS_SCHEMA = {
         "scope": _FILTER_PROPS["scope"],
     },
     "required": ["metric"],
+}
+
+SIMULATED_GROUPS = {
+    "building_function": ("COALESCE(kg.gfk_name, 'unbekannt')", field("building_function", "nominal", "Gebäudefunktion (ALKIS)")),
+    "construction_period": (f"COALESCE({PERIOD_EXPR}, 'unbekannt')", field("construction_period", "ordinal", "Baualtersklasse")),
+}
+
+SIMULATED_COOLING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "group_by": {"type": "string", "enum": list(SIMULATED_GROUPS),
+                     "description": "Group the simulated buildings by ALKIS building function (default) or construction period."},
+        "whole_case_study": {"type": "boolean",
+                             "description": "true = the whole simulated case study area regardless of the map view "
+                                            "('im Fallstudiengebiet', 'im simulierten Gebiet')."},
+    },
 }
 
 
@@ -616,6 +639,17 @@ TOOLS = [
             "'wie ist der Kühlbedarf im Gebiet verteilt', 'zeige das PV-Potenzial im Gebiet'."
         ),
         "input_schema": COLOR_BUILDINGS_SCHEMA,
+    },
+    {
+        "name": "simulated_cooling",
+        "description": (
+            "Simulated cooling demand (HfT Stuttgart, SimStadt + EnergyPlus building simulation, weather year 2025) of "
+            "the buildings in the area, per building function or construction period: annual demand, specific demand, "
+            "peak cooling load, full-load hours, next to the assumption-based estimate for the same buildings; the "
+            "buildings coloured on the map. So far only for one case study area in Berlin-Charlottenburg. Use for "
+            "'simulierter Kältebedarf', 'Simulationsergebnisse', 'Kühllast', 'wie gut passt die Annahme zur Simulation'."
+        ),
+        "input_schema": SIMULATED_COOLING_SCHEMA,
     },
     {
         "name": "aggregate_buildings",
@@ -823,6 +857,8 @@ _BASE = """
     LEFT JOIN emp.emblive e ON e.uuid = b.uuid
     LEFT JOIN core_bldg.usage_cooling_profile ucp ON ucp.usage_zone_type = pb."PrimaryUsageZoneType"
     """ + cooling.COOL_JOIN + KWW_JOINS + "\n"
+# simulated cooling demand, joined only where needed (on every query it cost ~1 s Berlin-wide)
+_BASE_SIM = _BASE + "    LEFT JOIN core_bldg.v_cooling_simulated csim ON csim.bldg_uuid = b.uuid\n"
 
 
 def _single_value(db, metric, agg_sql, metric_field, metric_sources, join, where_area, where_filter, params,
@@ -1189,7 +1225,7 @@ def color_buildings(db: Session, bbox: str | None, polygon: dict | None = None, 
                                process_heat, **extra)
     rows = db.execute(text(f"""
         SELECT b.uuid, {expr} AS v, b.namlag, b.hnr, kg.gfk_name AS bf
-        {_BASE} {join}
+        {_BASE_SIM if "simulated" in metric else _BASE} {join}
         WHERE {expr} IS NOT NULL AND {expr} > 0 {where_area} {where_filter}
         ORDER BY v DESC LIMIT :cap"""), params).all()
     features = [{"type": "Feature", "geometry": None, "properties": {"bldg_uuid": r.uuid, "value": round(float(r.v), 1)}}
@@ -1201,7 +1237,9 @@ def color_buildings(db: Session, bbox: str | None, polygon: dict | None = None, 
     q = (lambda p: round(vals[int(p * (len(vals) - 1))], 1)) if vals else (lambda p: None)
     notes = [f"{len(rows)} Gebäude eingefärbt" + (" (Obergrenze erreicht)" if len(rows) == params["cap"] else "")
              + f"; Median {q(0.5)}, 10 %: {q(0.1)}, 90 %: {q(0.9)} {unit}."]
-    if metric.startswith("cooling") or metric == "electricity_demand_cooling":
+    if "simulated" in metric:
+        notes += simulated_notes(db)
+    elif metric.startswith("cooling") or metric == "electricity_demand_cooling":
         notes.append(cooling.note(sc) if metric != "cooling_actual" else cooling.ACTUAL_NOTE)
     if metric in ("pet_14h", "t_air_04h"):
         notes.append("Wärmebelastung: Klimamodell Berlin 2022 (Umweltatlas) für eine austauscharme sommerliche Strahlungswetterlage, Ist-Zustand; PET = gefühlte Temperatur um 14 Uhr, Lufttemperatur um 4 Uhr = nächtliche Überwärmung, je Block(teil)fläche.")
@@ -1216,6 +1254,80 @@ def color_buildings(db: Session, bbox: str | None, polygon: dict | None = None, 
     return {"layer": f"building_values_{ramp}", "geojson": {"type": "FeatureCollection", "features": features},
             "frame": fr, "summary_for_llm": {"buildings": len(rows), "metric": label, "unit": unit, "median": q(0.5),
                                              "p10": q(0.1), "p90": q(0.9), "highest": top[:5], "notes": notes}}
+
+
+def simulated_notes(db: Session) -> list[str]:
+    """Where the simulated cooling demand comes from and where it exists (latest run)."""
+    run = db.execute(text("""
+        SELECT r.label, r.weather, r.provider, r.method,
+               (SELECT count(DISTINCT s.bldg_uuid) FROM core_bldg.cooling_simulated_building s WHERE s.run_id = r.run_id) AS n
+        FROM core_bldg.simulation_run r ORDER BY r.run_id DESC LIMIT 1""")).first()
+    if not run:
+        return ["Simulierter Kältebedarf liegt noch für kein Gebiet vor."]
+    return [f"Simulierter Kältebedarf: {run.provider}, {run.method}, Wetterjahr {run.weather}; bisher nur für "
+            f"das Gebiet {run.label} ({run.n} Gebäude)."]
+
+
+def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None, *, group_by: str = "building_function",
+                      whole_case_study: bool = False, **_) -> dict:
+    """Simulated cooling demand (HfT Stuttgart, SimStadt + EnergyPlus) of the buildings in the area, per group, next to
+    the assumption-based estimate (2025, no measures) for the same buildings; the buildings coloured on the map."""
+    grp_sql, grp_field = SIMULATED_GROUPS.get(group_by, SIMULATED_GROUPS["building_function"])
+    params: dict = {}
+    cooling.bind(db, params, cooling.scenario(None, 2025, [], None))
+    join, where_area = ("", "") if whole_case_study else _area_sql(params, bbox, polygon, None, None, False)
+    notes = simulated_notes(db)
+
+    def run(join, where_area):
+        groups = db.execute(text(f"""
+            SELECT {grp_sql} AS g, count(*) AS n, sum(csim.yearly_cooling_kwh) AS sim, sum(csim.heated_area_m2) AS area,
+                   sum(csim.peak_cooling_kw) AS peak, sum({cooling.ANNUAL}) AS est
+            {_BASE_SIM} {join} WHERE csim.bldg_uuid IS NOT NULL {where_area}
+            GROUP BY 1 ORDER BY sim DESC"""), params).all()
+        values = db.execute(text(f"""
+            SELECT b.uuid, csim.yearly_cooling_kwh AS v {_BASE_SIM} {join}
+            WHERE csim.bldg_uuid IS NOT NULL {where_area}"""), params).all()
+        return groups, values
+
+    groups, values = run(join, where_area)
+    if not groups and not whole_case_study:
+        notes.append("Im gewählten Gebiet gibt es keine simulierten Gebäude; gezeigt wird das ganze Fallstudiengebiet.")
+        groups, values = run("", "")
+    rows = []
+    for g in groups:
+        sim, est, peak = float(g.sim or 0), float(g.est or 0), float(g.peak or 0)
+        rows.append({group_by: g.g, "building_count": g.n, "cooling_simulated_mwh": round(sim / 1000, 1),
+                     "cooling_simulated_specific": round(sim / float(g.area), 1) if g.area else None,
+                     "cooling_peak_kw": round(peak), "full_load_hours": round(sim / peak) if peak else None,
+                     "cooling_estimate_mwh": round(est / 1000, 1)})
+    n = sum(r["building_count"] for r in rows)
+    sim_t = sum(float(g.sim or 0) for g in groups)
+    est_t = sum(float(g.est or 0) for g in groups)
+    area_t = sum(float(g.area or 0) for g in groups)
+    peak_t = sum(float(g.peak or 0) for g in groups)
+    if n:
+        de = lambda x, d=0: f"{x:,.{d}f}".replace(",", " ").replace(".", ",").replace(" ", ".")
+        notes.append(f"Gesamt {n} Gebäude: simuliert {de(sim_t / 1000)} MWh/a ({de(sim_t / area_t, 1)} kWh/(m²·a) "
+                     f"bezogen auf die beheizte Fläche), Kühllast {de(peak_t)} kW, {de(sim_t / peak_t)} "
+                     f"Volllaststunden; Kennwert-Annahme für dieselben Gebäude {de(est_t / 1000)} MWh/a.")
+        notes.append("Kennwert-Annahme = Kältebedarf je Gebäudefunktion und Baualter 2025 ohne Maßnahmen (keine "
+                     "Simulation), zum Vergleich.")
+    features = [{"type": "Feature", "geometry": None, "properties": {"bldg_uuid": r.uuid, "value": round(float(r.v))}}
+                for r in values]
+    fr = frame("aggregate", [grp_field, field("building_count", "quantitative", "Anzahl Gebäude", "Gebäude"),
+                             field("cooling_simulated_mwh", "quantitative", "Kältebedarf simuliert", "MWh/a"),
+                             field("cooling_simulated_specific", "quantitative", "spez. Kältebedarf simuliert", "kWh/(m²·a)"),
+                             field("cooling_peak_kw", "quantitative", "Kühllast simuliert", "kW"),
+                             field("full_load_hours", "quantitative", "Volllaststunden", "h/a"),
+                             field("cooling_estimate_mwh", "quantitative", "Kältebedarf Kennwert-Annahme", "MWh/a")],
+               rows, ["simstadt_hft", "cooling_mockup", "kww_heat"], total=len(rows),
+               query={"group_by": group_by, "whole_case_study": whole_case_study or None}, notes=notes)
+    fr["geo"] = True
+    return {"layer": "building_values_cool", "geojson": {"type": "FeatureCollection", "features": features},
+            "frame": fr, "summary_for_llm": {"buildings": n, "simulated_mwh_a": round(sim_t / 1000),
+                                             "specific_kwh_m2a": round(sim_t / area_t, 1) if area_t else None,
+                                             "peak_kw": round(peak_t), "estimate_mwh_a": round(est_t / 1000),
+                                             "groups": rows[:12], "notes": notes}}
 
 
 def _color_buildings_by_category(db: Session, bbox, polygon, metric, districts, scope, postcodes, usage_zone_type,
@@ -2284,6 +2396,8 @@ def _execute(name: str, tool_input: dict, db: Session, bbox: str | None, polygon
         return cooling_surplus(db, bbox, polygon, **tool_input)
     if name == "color_buildings":
         return color_buildings(db, bbox, polygon, **tool_input)
+    if name == "simulated_cooling":
+        return simulated_cooling(db, bbox, polygon, **tool_input)
     if name == "aggregate_buildings":
         return aggregate_buildings(db, bbox, polygon, **tool_input)
     if name == "monthly_profile":

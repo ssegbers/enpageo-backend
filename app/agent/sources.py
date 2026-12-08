@@ -297,6 +297,17 @@ SOURCES: dict[str, dict] = {
         "license": "ODbL",
         "estimated": False,
     },
+    "simstadt_hft": {
+        "label": "Kältebedarf simuliert, HfT Stuttgart (SimStadt + EnergyPlus)",
+        "tables": ["core_bldg.simulation_run", "core_bldg.cooling_simulated_building", "core_bldg.v_cooling_simulated"],
+        "status": "2026-12-08 geladen, Wetterjahr HOSTRADA-2025, ein Fallstudiengebiet",
+        "method": "dynamische Gebäudesimulation je LoD2-Gebäude (SimStadt-Workflow mit EnergyPlus); Zuordnung zu den "
+                  "Kartengebäuden über die amtliche LoD2-ID, sonst über den Grundriss",
+        "accuracy": None,
+        "reference_area": "beheizte Fläche",
+        "license": None,
+        "estimated": False,
+    },
     "districts": {
         "label": "Bezirksgrenzen Berlin",
         "tables": ["emc.district"],

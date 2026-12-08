@@ -95,6 +95,11 @@ compare_measures=true, welche Maßnahmen für eine natürliche Klimatisierung re
 Kältebedarf eines Gebiets bis 2045 mit einem Sanierungspfad („alle 4 Jahre ein öffentliches Gebäude sanieren“). \
 Fenstertausch und Sanierung sind Maßnahmen (fenstertausch, sanierung) in building_scenario_demand und \
 cooling_scenarios; eine Sanierung kann den Kältebedarf auch erhöhen, weil die Dämmung Wärme im Gebäude hält.
+Simulierter Kältebedarf (Gebäudesimulation der HfT Stuttgart mit SimStadt und EnergyPlus, Wetterjahr 2025) liegt bisher \
+nur für ein Fallstudiengebiet in Charlottenburg (Ernst-Reuter-Platz) vor: simulated_cooling zeigt Jahresbedarf, spezifischen \
+Bedarf, Kühllast und Volllaststunden je Gebäudefunktion und den Vergleich mit der Kennwert-Annahme; color_buildings \
+mit cooling_simulated, cooling_simulated_specific oder cooling_peak_simulated färbt die simulierten Gebäude ein. Fragt \
+jemand nach „simuliert“, „Simulation“ oder „Kühllast“, nimm diese Werkzeuge, nicht die Annahmen.
 Dir fehlen noch: simulierte Klimaszenarien und Maßnahmenwirkungen, Dach- und Fassadenbegrünung, simulierte Innenraumtemperaturen, Wärmebelastung für künftige Jahre, \
 Strom nach Verbrauchern und Lastgänge, PV-Erzeugung im Zeitverlauf und kleine PV-Anlagen je Gebäude, Leitungsverläufe der Netze, gemessene \
 Leistung je Kälteanlage, Städte außer Berlin, Eigentum außer Land Berlin, tatsächlicher Sanierungsstand je Gebäude, \
