@@ -8,7 +8,35 @@ Usage types mirror website src/lib/cesiumMap/usage.ts.
 import copy
 import re
 
+def _num_en(s: str) -> str:
+    """German number format (1.234,5) to English (1,234.5)."""
+    return s.replace(".", "\0").replace(",", ".").replace("\0", ",")
+
+
 EXACT = {
+    # simulated cooling demand (HfT Stuttgart, SimStadt + EnergyPlus)
+    "Kältebedarf simuliert": "Simulated cooling demand",
+    "spez. Kältebedarf simuliert": "Simulated specific cooling demand",
+    "Kühllast simuliert": "Simulated peak cooling load",
+    "Volllaststunden": "Full-load hours",
+    "Kältebedarf Kennwert-Annahme": "Cooling demand, assumption-based estimate",
+    "Kältebedarf simuliert (SimStadt/EnergyPlus)": "Simulated cooling demand (SimStadt/EnergyPlus)",
+    "spez. Kältebedarf simuliert (SimStadt/EnergyPlus)": "Simulated specific cooling demand (SimStadt/EnergyPlus)",
+    "Kühllast simuliert (SimStadt/EnergyPlus)": "Simulated peak cooling load (SimStadt/EnergyPlus)",
+    "Kältebedarf simuliert, HfT Stuttgart (SimStadt + EnergyPlus)":
+        "Simulated cooling demand, HfT Stuttgart (SimStadt + EnergyPlus)",
+    "Kennwert-Annahme = Kältebedarf je Gebäudefunktion und Baualter 2025 ohne Maßnahmen (keine Simulation), zum Vergleich.":
+        "Assumption-based estimate = cooling demand per building function and age class, 2025, no measures (not a "
+        "simulation), for comparison.",
+    "Im gewählten Gebiet gibt es keine simulierten Gebäude; gezeigt wird das ganze Fallstudiengebiet.":
+        "There are no simulated buildings in the selected area; the whole case study area is shown.",
+    "Simulierter Kältebedarf liegt noch für kein Gebiet vor.": "Simulated cooling demand is not yet available for any area.",
+    "dynamische Gebäudesimulation je LoD2-Gebäude (SimStadt-Workflow mit EnergyPlus); Zuordnung zu den "
+    "Kartengebäuden über die amtliche LoD2-ID, sonst über den Grundriss":
+        "dynamic building simulation per LoD2 building (SimStadt workflow with EnergyPlus); matched to the map "
+        "buildings by the official LoD2 ID, otherwise by footprint",
+    "2026-12-08 geladen, Wetterjahr HOSTRADA-2025, ein Fallstudiengebiet":
+        "loaded 2026-12-08, weather year HOSTRADA-2025, one case study area",
     "Hinweis: Dies sind ausgedachte Zahlen; sie werden bald durch Simulationsergebnisse ersetzt.":
         "Note: these numbers are made up; they will soon be replaced by simulation results.",
     "Die neuen Bäume sind nur ein Szenario in der Karte (lila) und werden nicht gespeichert. Straßenbreite, Leitungen im Boden, Zufahrten und Parkplätze sind nicht geprüft.":
@@ -398,6 +426,16 @@ PATTERNS = [
      lambda m: f"{m.group(1)} buildings coloured{' (limit reached)' if m.group(2) else ''}; median {m.group(3)}, "
                f"10 %: {m.group(4)}, 90 %: {m.group(5)}"),
     (re.compile(r"^Änderung gegenüber (.+)$"), lambda m: f"Change vs. {tr(m.group(1))}"),
+    (re.compile(r"^Simulierter Kältebedarf: (.+), SimStadt \+ EnergyPlus, Wetterjahr (.+); bisher nur für das Gebiet (.+) "
+                r"\((\d+) Gebäude\)\.$"),
+     lambda m: f"Simulated cooling demand: {m.group(1)}, SimStadt + EnergyPlus, weather year {m.group(2)}; so far only "
+               f"for the area {m.group(3)} ({m.group(4)} buildings)."),
+    (re.compile(r"^Gesamt (\d+) Gebäude: simuliert ([\d.,]+) MWh/a \(([\d.,]+) kWh/\(m²·a\) bezogen auf die beheizte "
+                r"Fläche\), Kühllast ([\d.,]+) kW, ([\d.,]+) Volllaststunden; Kennwert-Annahme für dieselben Gebäude "
+                r"([\d.,]+) MWh/a\.$"),
+     lambda m: f"Total {m.group(1)} buildings: simulated {_num_en(m.group(2))} MWh/a ({_num_en(m.group(3))} kWh/(m²·a) "
+               f"per heated area), peak cooling load {_num_en(m.group(4))} kW, {_num_en(m.group(5))} full-load hours; "
+               f"assumption-based estimate for the same buildings {_num_en(m.group(6))} MWh/a."),
     (re.compile(r"^((?:außenliegende Fensterverschattung|Lüftung durch Nutzer|automatische Nachtlüftung|Fenstertausch|Sanierung der Hülle)(?: \+ .+)?)$"),
      lambda m: _measures_en(m.group(1))),
     (re.compile(r"^(Adresse|Ort) aufgelöst als: (.+)$"),
