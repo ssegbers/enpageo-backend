@@ -8,7 +8,7 @@ import anthropic
 from sqlalchemy.orm import Session
 
 from . import analysis
-from .i18n import localize, localize_view, tr
+from .i18n import localize, localize_geojson, localize_view, tr
 from .presentation import choose
 from .tools import TOOLS, execute_tool, to_openai_tools
 
@@ -255,7 +255,9 @@ def _system_prompt(lang: str) -> str:
     return SYSTEM_PROMPT.replace(
         "- Antworte auf Deutsch, knapp und konkret.",
         "- Antworte auf Englisch (die Nutzerin ist auf der englischen Seite), knapp und konkret. Bezirks- und "
-        "Straßennamen bleiben unverändert. Tool-Parameter (z. B. Nutzungsarten) gibst du weiterhin auf Deutsch an.")
+        "Straßennamen bleiben unverändert. Tool-Parameter (z. B. Nutzungsarten) gibst du weiterhin auf Deutsch an.") \
+        + ("\n\nIMPORTANT: The user reads the English page. Write your whole answer in English, even though these "
+           "instructions and the tool results are partly in German.")
 
 
 def _presentation(frame_result: dict | None, lang: str = "de", chooser: str = "rule") -> dict:
@@ -337,7 +339,7 @@ def _run_chat_anthropic(db: Session, message: str, bbox: str, polygon: dict | No
         for tool_use in tool_uses:
             result = execute_tool(tool_use.name, tool_use.input, db, bbox, polygon)
             if result.get("geojson"):
-                geojson_result = result["geojson"]
+                geojson_result = localize_geojson(result["geojson"], lang)
                 layer_result = result.get("layer")
             frame_result = result.get("frame") or (result if "kind" in result else frame_result)
             result_for_llm = _for_llm(result, lang)
@@ -422,7 +424,7 @@ def _run_chat_ollama(db: Session, message: str, bbox: str, polygon: dict | None,
                 tool_input = json.loads(tool_call.function.arguments or "{}")
                 result = execute_tool(tool_call.function.name, tool_input, db, bbox, polygon)
                 if result.get("geojson"):
-                    geojson_result = result["geojson"]
+                    geojson_result = localize_geojson(result["geojson"], lang)
                     layer_result = result.get("layer")
                 frame_result = result.get("frame") or (result if "kind" in result else frame_result)
                 result_for_llm = _for_llm(result, lang)
