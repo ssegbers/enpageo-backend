@@ -212,6 +212,17 @@ COOLING_ACTUAL_NOTE = (
 CHILLER_CAPACITY_NOTE = ("Kälteleistung je Anlage: Schätzung des KIT aus dem Luftbild (Mittelwert einer "
                          "Monte-Carlo-Simulation, Standardabweichung als Unsicherheit), keine gemessenen Werte.")
 
+
+def chiller_total_note(units: list[tuple], total: int) -> str:
+    """Summed capacity of the units shown: (capacity_kw, capacity_sd_kw) per unit. The standard deviations are
+    combined as independent (root of the sum of squares)."""
+    cap = sum(float(c or 0) for c, _ in units)
+    sd = sum(float(s or 0) ** 2 for _, s in units) ** 0.5
+    de = lambda x: f"{x:,.0f}".replace(",", ".")
+    which = f"Die {len(units)} angezeigten" if total > len(units) else f"Die {len(units)}"
+    return (f"{which} Anlagen haben zusammen geschätzt {de(cap)} kW Kälteleistung (± {de(sd)} kW, "
+            f"Standardabweichungen als unabhängig angenommen).")
+
 # Klassen der Luftbilderkennung in Worten. ACC_1_Fan/ACC_2_Fans beschreiben das Aussehen; die Lüfterzahl im
 # Namen passt oft nicht zu den gezählten Lüftern (Spalte fans), deshalb ohne Zahl.
 CHILLER_CLASS_LABEL = {
@@ -1299,6 +1310,8 @@ def _execute_find_chillers(
                "min_capacity_kw": min_capacity_kw, "max_capacity_kw": max_capacity_kw, "capacity_kw": capacity_kw,
                "fans": fans, "min_fans": min_fans, "max_fans": max_fans, "sort": sort},
         notes=[CHILLER_CAPACITY_NOTE]
+        + ([chiller_total_note([(f["properties"]["capacity_kw"], f["properties"]["capacity_sd_kw"]) for f in features],
+                               total)] if features else [])
         + (["0 kW heißt: im Luftbild wurde kein Lüfter erkannt, daher keine Leistungsschätzung – "
             "nicht, dass die Anlage keine Leistung hat."]
            if (capacity_kw is not None and round(capacity_kw) == 0)
