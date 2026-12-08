@@ -426,6 +426,8 @@ PATTERNS = [
      lambda m: f"{m.group(1)} buildings coloured{' (limit reached)' if m.group(2) else ''}; median {m.group(3)}, "
                f"10 %: {m.group(4)}, 90 %: {m.group(5)}"),
     (re.compile(r"^Änderung gegenüber (.+)$"), lambda m: f"Change vs. {tr(m.group(1))}"),
+    (re.compile(r"^(\d+) von (\d+) Anlagen eingefärbt( \(größte nach Leistung\))?\.$"),
+     lambda m: f"{m.group(1)} of {m.group(2)} units coloured{' (largest by capacity)' if m.group(3) else ''}."),
     (re.compile(r"^Simulierter Kältebedarf: (.+), SimStadt \+ EnergyPlus, Wetterjahr (.+); bisher nur für das Gebiet (.+) "
                 r"\((\d+) Gebäude\)\.$"),
      lambda m: f"Simulated cooling demand: {m.group(1)}, SimStadt + EnergyPlus, weather year {m.group(2)}; so far only "
@@ -559,3 +561,10 @@ def localize_view(view: dict | None, lang: str | None) -> dict | None:
     if isinstance(view.get("rationale"), str):
         view["rationale"] = VIEW_EXACT.get(view["rationale"], view["rationale"])
     return view
+
+
+def localize_geojson(gj: dict | None, lang: str | None) -> dict | None:
+    """The legend label a result layer carries (color_by.label) in the page language."""
+    if not gj or not (lang or "de").lower().startswith("en") or not isinstance(gj.get("color_by"), dict):
+        return gj
+    return {**gj, "color_by": {**gj["color_by"], "label": tr(gj["color_by"].get("label"))}}

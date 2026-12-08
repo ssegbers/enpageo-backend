@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .agent.chat import allowed_models, run_chat
-from .agent.i18n import localize, localize_view
+from .agent.i18n import localize, localize_geojson, localize_view
 from .agent.presentation import CHOOSERS, choose
 from .agent.tools import PROCESS_HEAT_EXPR, execute_tool
 from .database import get_db
@@ -956,6 +956,6 @@ def answer(req: AnswerRequest, db: Session = Depends(get_db)):
     return {
         "frame": localize(fr, req.lang),
         "view": localize_view(choose(fr, req.chooser), req.lang),
-        "geojson": geojson,
+        "geojson": localize_geojson(geojson, req.lang),
         "layer": layer,
     }
