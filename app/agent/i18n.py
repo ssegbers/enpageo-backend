@@ -162,6 +162,7 @@ EXACT = {
     "Wärmeliniendichte": "Heat line density",
     "Kälteliniendichte (Platzhalter)": "Cooling line density (placeholder)",
     "Wärmebedarf (KWW)": "Heat demand (KWW)",
+    "Wärmebedarf (EnergyMap)": "Heat demand (EnergyMap)",
     "Abschnittslänge": "Section length",
     "Kältebedarf-Mockup je Gebäudefunktion und Baualtersklasse (Annahme)":
         "Cooling demand mock-up per building function and age class (assumption)",
@@ -463,11 +464,11 @@ PATTERNS = [
     (re.compile(r"^Median im Gebiet (\d+) kWh/\(m·a\), Gesamtmittel (\d+) kWh/\(m·a\)\.$"),
      lambda m: f"Median in the area {m.group(1)} kWh/(m·a), overall mean {m.group(2)} kWh/(m·a)."),
     (re.compile(r"^Je höher die Liniendichte, desto günstiger für ein Netz; eine Wirtschaftlichkeitsprüfung ersetzt "
-                r"das nicht\.( Kältewerte sind Annahmen \(Mockup\), keine Simulation\.| Wärme nach KWW-Kennwerten "
+                r"das nicht\.( Kältewerte sind Annahmen \(Mockup\), keine Simulation\.| Wärme nach EnergyMap-Werten "
                 r"\(Heizung \+ Warmwasser\)\.)$"),
      lambda m: "The higher the line density, the more favourable for a network; it does not replace an economic "
                "assessment." + (" Cooling values are assumptions (mock-up), not a simulation." if "Kälte" in m.group(1)
-                                else " Heat from KWW benchmarks (heating + hot water).")),
+                                else " Heat from EnergyMap values (heating + hot water).")),
     (re.compile(r"^Fehlt noch: (.+)\.$"), lambda m: _missing(m.group(1))),
     (re.compile(r"^Gebäudedaten für (.+)$"), lambda m: f"Building data for {m.group(1)}"),
 ]
