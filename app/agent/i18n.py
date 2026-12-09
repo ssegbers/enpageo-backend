@@ -573,7 +573,12 @@ def localize_view(view: dict | None, lang: str | None) -> dict | None:
 
 
 def localize_geojson(gj: dict | None, lang: str | None) -> dict | None:
-    """The legend label a result layer carries (color_by.label) in the page language."""
+    """The legend of a result layer in the page language: its label (color_by.label) and, for categories, the
+    category names the map takes from the features' "value" (usage type, chiller class ...)."""
     if not gj or not (lang or "de").lower().startswith("en") or not isinstance(gj.get("color_by"), dict):
         return gj
-    return {**gj, "color_by": {**gj["color_by"], "label": tr(gj["color_by"].get("label"))}}
+    feats = gj.get("features") or []
+    if any(isinstance((f.get("properties") or {}).get("value"), str) for f in feats):
+        feats = [{**f, "properties": {**f["properties"], "value": tr(f["properties"]["value"])}}
+                 if isinstance((f.get("properties") or {}).get("value"), str) else f for f in feats]
+    return {**gj, "features": feats, "color_by": {**gj["color_by"], "label": tr(gj["color_by"].get("label"))}}
