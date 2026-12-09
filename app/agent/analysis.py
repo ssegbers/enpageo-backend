@@ -1962,7 +1962,7 @@ def line_density(db: Session, bbox: str | None, polygon: dict | None = None, *, 
                                             "length_m": float(c.length_m)}})
         n_conn = len(conns)
     total = int(rows[0].total) if rows else 0
-    demand_label = "Wärmebedarf (KWW)" if carrier == "heat" else "Kältebedarf"
+    demand_label = "Wärmebedarf (EnergyMap)" if carrier == "heat" else "Kältebedarf"
     notes = [f"Szenario {(custom_label or LINE_DENSITY_LABEL[scenario])}. Liniendichte = Jahresbedarf der angeschlossenen beheizten "
              f"Gebäude je Meter {'Haupt- und Anschlussleitung' if trasse else 'Straßenabschnitt'} auf der "
              "potenziellen Netzstruktur (kein bestehendes Netz)."]
@@ -1970,8 +1970,8 @@ def line_density(db: Session, bbox: str | None, polygon: dict | None = None, *, 
         notes.append(f"Median im Gebiet {round(median.m)} kWh/(m·a), Gesamtmittel {round(median.mean)} kWh/(m·a).")
     notes.append("Je höher die Liniendichte, desto günstiger für ein Netz; eine Wirtschaftlichkeitsprüfung ersetzt "
                  "das nicht." + (" Kältewerte sind Annahmen (Mockup), keine Simulation." if carrier == "cooling"
-                                 else " Wärme nach KWW-Kennwerten (Heizung + Warmwasser)."))
-    sources = ["street_network", "kww_heat" if carrier == "heat" else "cooling_mockup"]
+                                 else " Wärme nach EnergyMap-Werten (Heizung + Warmwasser)."))
+    sources = ["street_network", "energymap_heating" if carrier == "heat" else "cooling_mockup"]
     fr = frame("features",
                [field("rank", "ordinal", "Rang"), field("street_name", "nominal", "Straße"),
                 field("district", "nominal", "Bezirk"), field("value", "quantitative", label, unit),

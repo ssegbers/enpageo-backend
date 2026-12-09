@@ -213,6 +213,37 @@ CHILLER_CAPACITY_NOTE = ("Kälteleistung je Anlage: Schätzung des KIT aus dem L
                          "Monte-Carlo-Simulation, Standardabweichung als Unsicherheit), keine gemessenen Werte.")
 
 
+def _chillers_on_building_note(db: Session, uuids: list, label: str) -> str | None:
+    """'Auf dem Dach von Leinestraße 8 wurden 2 luftgekühlte Kälteanlagen erkannt; zusammen ... kW; geschätzter
+    Kälteverbrauch ... MWh/a' -- from the building estimate (core_bldg.cooling_estimate_building)."""
+    r = db.execute(text("""
+        SELECT sum(n_units) AS n, string_agg(DISTINCT unit_classes, ',') AS cls,
+               sum(capacity_kw_min) AS cmin, sum(capacity_kw_mean) AS cmean, sum(capacity_kw_max) AS cmax,
+               sum(cooling_kwh_min) AS kmin, sum(cooling_kwh_mean) AS kmean, sum(cooling_kwh_max) AS kmax
+        FROM core_bldg.cooling_estimate_building WHERE uuid = ANY(:u)"""), {"u": uuids}).one()
+    de = lambda x: f"{float(x):,.0f}".replace(",", ".")  # noqa: E731
+    if not r.n:
+        return f"Auf dem Dach von {label} wurde keine Kälteanlage erkannt."
+    kinds = sorted({CHILLER_CLASS_LABEL.get(c.strip(), c.strip()) for c in (r.cls or "").split(",") if c.strip()})
+    n = int(r.n)
+    if set(kinds) <= {"luftgekühlt", "luftgekühlt (klein)"} and len(kinds) == 2:
+        kinds = ["luftgekühlt"]  # large and small air-cooled units together
+    adj = {"luftgekühlt": "luftgekühlte", "luftgekühlt (klein)": "kleine luftgekühlte",
+           "Hybridkühler (vermutet)": "vermutlich hybride"}
+    if len(kinds) == 1 and kinds[0] in adj:
+        what = f"{'eine' if n == 1 else n} {adj[kinds[0]]} Kälteanlage{'' if n == 1 else 'n'}"
+    elif len(kinds) == 1 and kinds[0].startswith("Kühlturm"):
+        what = "ein Kühlturm" if n == 1 else f"{n} Kühltürme"
+    else:
+        what = f"{n} Kälteanlage{'' if n == 1 else 'n'} ({', '.join(kinds)})"
+    text_ = (f"Auf dem Dach von {label} {'wurde' if n == 1 else 'wurden'} {what} erkannt. Zusammen geschätzt "
+             f"{de(r.cmean)} kW Kälteleistung (Spanne {de(r.cmin)}–{de(r.cmax)} kW)")
+    if r.kmean:
+        text_ += (f"; geschätzter Kälteverbrauch {de(float(r.kmean) / 1000)} MWh/a "
+                  f"(Spanne {de(float(r.kmin) / 1000)}–{de(float(r.kmax) / 1000)} MWh/a)")
+    return text_ + "."
+
+
 def chiller_total_note(units: list[tuple], total: int) -> str:
     """Summed capacity of the units shown: (capacity_kw, capacity_sd_kw) per unit. The standard deviations are
     combined as independent (root of the sum of squares)."""
@@ -579,6 +610,10 @@ FIND_CHILLERS_SCHEMA = {
             "type": "number",
             "description": "Maximum estimated cooling capacity of a unit in kW",
         },
+        "address": {"type": "string", "description": "Only the units on (or supplying) the building at this address, "
+                                                     "e.g. 'Leinestraße 8'. Gives their summed capacity and the "
+                                                     "estimated cooling consumption of the building."},
+        "place": {"type": "string", "description": "Only the units at a named site, e.g. 'Charité Campus Mitte'"},
         "capacity_kw": {
             "type": "number",
             "description": (
@@ -940,6 +975,10 @@ def _execute_find_buildings(
         bf = f["properties"]["building_function"] or "unbekannt"
         functions[bf] = functions.get(bf, 0) + 1
 
+    # one address asked for: say what is on its roof (summed capacity and consumption of the detected chillers)
+    chiller_note = None
+    if address and features and len(features) <= 5:
+        chiller_note = _chillers_on_building_note(db, [f["properties"]["bldg_uuid"] for f in features], address)
     # Typed result for the presentation chooser (frames.py); geometry stays out of it, the map joins by uuid.
     building_frame = frame(
         "features",
@@ -1010,6 +1049,8 @@ def _execute_find_buildings(
               + ([cooling.ACTUAL_NOTE] if any(f["properties"]["cooling_actual_kwh"] for f in features) else []),
     )
 
+    if chiller_note:
+        building_frame["notes"].insert(0, chiller_note)
     return {
         "layer": "buildings",
         "geojson": {"type": "FeatureCollection", "features": features},
@@ -1041,6 +1082,7 @@ def _execute_find_buildings(
             "with_pv_installed": sum(1 for f in features if f["properties"]["pv_installed_kwp"]),
             "data_centers": sorted({f["properties"]["data_center"] for f in features if f["properties"]["data_center"]})[:10],
             "with_detected_chiller": sum(1 for f in features if f["properties"]["cooling_actual_kwh"] is not None),
+            "chillers_on_roof": chiller_note,
             "sum_cooling_actual_kwh": {k: round(sum(f["properties"][c] or 0 for f in features)) for k, c in
                                        (("min", "cooling_actual_min"), ("mean", "cooling_actual_kwh"), ("max", "cooling_actual_max"))},
             "sum_electricity_cooling_kwh": {k: round(sum(f["properties"][c] or 0 for f in features)) for k, c in
@@ -1186,13 +1228,33 @@ def _execute_find_chillers(
     min_fans: int | None = None,
     max_fans: int | None = None,
     sort: str | None = None,
+    address: str | None = None,
+    place: str | None = None,
 ) -> dict:
     limit = min(int(limit or DEFAULT_RESULTS), MAX_RESULTS)
 
     conditions = []
     params: dict = {"limit": limit}
+    building_note = None
 
-    if districts:
+    if address:
+        # the units on the building (or supplying it), with the building's summed capacity and consumption
+        uuids, label = _address_uuids(db, address)
+        if not uuids:
+            return {"error": f"Adresse '{address}' wurde im Gebäudebestand nicht gefunden"}
+        params["addr_uuids"] = uuids
+        conditions.append('objectid IN (SELECT a.objectid FROM core_bldg.chiller_assignment a '
+                          'WHERE a.host_uuid = ANY(:addr_uuids) OR a.supplied_uuid = ANY(:addr_uuids))')
+        building_note = _chillers_on_building_note(db, uuids, label)
+    elif place:
+        hit = resolve_place(place)
+        if not hit:
+            return {"error": f"Ort '{place}' wurde in Berlin nicht gefunden"}
+        params["place_geojson"] = json.dumps(hit["geometry"])
+        g = "ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON(:place_geojson), 4326), 25833)"
+        conditions.append(f"ST_Intersects(geom, {g})" if hit["geometry"].get("type") in ("Polygon", "MultiPolygon")
+                          else f"ST_DWithin(geom, {g}, 100)")
+    elif districts:
         conditions.append(district_condition(districts, params, 'core_bldg."Chillers".geom'))
     elif scope == "berlin":
         pass
@@ -1306,10 +1368,10 @@ def _execute_find_chillers(
         ["chillers"] + (["districts"] if districts else []),
         ids=[str(f["properties"]["objectid"]) for f in features],
         total=total,
-        query={"chiller_class": chiller_class, "districts": districts, "scope": scope,
+        query={"chiller_class": chiller_class, "districts": districts, "scope": scope, "address": address, "place": place,
                "min_capacity_kw": min_capacity_kw, "max_capacity_kw": max_capacity_kw, "capacity_kw": capacity_kw,
                "fans": fans, "min_fans": min_fans, "max_fans": max_fans, "sort": sort},
-        notes=[CHILLER_CAPACITY_NOTE]
+        notes=([building_note] if building_note else []) + [CHILLER_CAPACITY_NOTE]
         + ([chiller_total_note([(f["properties"]["capacity_kw"], f["properties"]["capacity_sd_kw"]) for f in features],
                                total)] if features else [])
         + (["0 kW heißt: im Luftbild wurde kein Lüfter erkannt, daher keine Leistungsschätzung – "

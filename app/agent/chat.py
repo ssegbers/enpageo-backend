@@ -107,6 +107,8 @@ gemessener Kältebedarf der Rechenzentren. Braucht eine Frage davon etwas, rufe 
 
 Regeln:
 - Antworte auf Deutsch, knapp und konkret.
+- Keine Markdown-Formatierung (keine Sternchen, keine Rauten).
+- Schreibe nur „eingefärbt“, wenn das Ergebnis die Objekte nach einem Wert oder einer Kategorie einfärbt; sonst „markiert“ oder „angezeigt“.
 - Nenne in der Antwort nie Werkzeug-, Parameter-, Spalten- oder Tabellennamen, keine Codes und kein SQL. \
 Beschreibe Filter in Alltagssprache.
 - Steht im Tool-Ergebnis ein Hinweis (notes), der die Zahlen einordnet (z. B. Anlagen mit 0 kW), nenne ihn. \
@@ -461,6 +463,10 @@ def allowed_models() -> list[str]:
     return listed or [OLLAMA_MODEL]
 
 
+def fr_kind(res: dict) -> bool:
+    return (res.get("frame") or {}).get("kind") in ("features", "aggregate")
+
+
 def run_chat(db: Session, message: str, bbox: str, polygon: dict | None = None, history: list[dict] | None = None,
              lang: str = "de", chooser: str = "rule", model: str | None = None) -> dict:
     """model: one of allowed_models() (Ollama only; None = OLLAMA_MODEL). The answer carries meta (provider,
@@ -486,6 +492,20 @@ def run_chat(db: Session, message: str, bbox: str, polygon: dict | None = None, 
     res["reply"], res["suggestion"] = _split_suggestion(res["reply"])
     if chooser == "map_table":
         res["suggestion"] = None
+    else:
+        # found or coloured buildings and chillers: the map colours them (find_*: by cooling demand / capacity), the
+        # text names the other colourings instead of a selection field
+        en_ = (lang or "de").lower().startswith("en")
+        if res.get("layer") in ("buildings", "building_values_cool", "building_values_warm") and fr_kind(res):
+            res["reply"] = res["reply"].rstrip() + (
+                "\n\nI can also colour the buildings by other attributes, e.g. usage, construction period or heating "
+                "demand. What should I colour them by?" if en_ else
+                "\n\nIch kann die Gebäude auch nach weiteren Merkmalen einfärben, z. B. nach Nutzung, Baualter oder "
+                "Heizwärmebedarf. Wonach soll ich sie einfärben?")
+        elif res.get("layer") == "chillers" and fr_kind(res):
+            res["reply"] = res["reply"].rstrip() + (
+                "\n\nI can also colour the chillers by kind, number of fans or footprint." if en_ else
+                "\n\nIch kann die Kälteanlagen auch nach Art, Lüfterzahl oder Grundfläche einfärben.")
     view, fr = res.get("view"), res.get("frame") or {}
     if title and isinstance(view, dict) and view.get("type") != "text":
         total = fr.get("total")
