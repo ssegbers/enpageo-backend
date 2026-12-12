@@ -356,6 +356,9 @@ EXACT = {
     "Angaben zu Kältenetzen": "Cooling networks",
     "Kälteleistungen je erkannter Anlage": "Cooling capacity per detected unit",
     "Gebäudedaten außerhalb Berlins": "Building data outside Berlin",
+    "Prozesswärme und Prozessabwärme je Gebäude": "Process heat and process waste heat per building",
+    "Sind nicht im Datenbestand; die Abwärme der Kälteerzeugung gibt es (Metriken waste_heat_demand, waste_heat_actual)":
+        "Are not in the data; the waste heat of cooling generation is available",
     "Angaben zum Eigentum (z. B. kommunale Liegenschaften)": "Ownership (e.g. municipal properties)",
     "U-Werte und Sanierungsstand je Gebäude": "U-values and retrofit status per building",
     "Rechenzentren als eigene Nutzungsart": "Data centres as a separate usage type",

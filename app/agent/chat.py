@@ -112,7 +112,7 @@ jemand nach „simuliert“, „Simulation“ oder „Kühllast“, nimm diese W
 Dir fehlen noch: simulierte Klimaszenarien und Maßnahmenwirkungen, Dach- und Fassadenbegrünung, simulierte Innenraumtemperaturen, Wärmebelastung für künftige Jahre, \
 Strom nach Verbrauchern und Lastgänge, PV-Erzeugung im Zeitverlauf und kleine PV-Anlagen je Gebäude, Leitungsverläufe der Netze, gemessene \
 Leistung je Kälteanlage, Städte außer Berlin, Eigentum außer Land Berlin, tatsächlicher Sanierungsstand je Gebäude, \
-gemessener Kältebedarf der Rechenzentren. Braucht eine Frage davon etwas, rufe report_missing_data auf und erkläre es kurz. Schätze solche Werte nie selbst.
+gemessener Kältebedarf der Rechenzentren, Prozesswärme und Prozessabwärme (topic process_heat). Braucht eine Frage davon etwas, rufe report_missing_data auf und erkläre es kurz. Schätze solche Werte nie selbst.
 
 Regeln:
 - Antworte auf Deutsch, knapp und konkret.
@@ -219,6 +219,23 @@ def _text_tool_calls(content: str | None) -> list:
     return calls
 
 
+_SCALED_UNITS = {"kWh/a": [(1e7, "GWh/a"), (1e4, "MWh/a")], "kWh": [(1e7, "GWh"), (1e4, "MWh")],
+                 "kW": [(1e4, "MW")]}
+
+
+def _readable(v: float, unit: str, en: bool) -> str:
+    """3154339855, 'kWh/a' -> '3.154 GWh/a' (de) / '3,154 GWh/a' (en); small values keep their unit."""
+    out_unit, x = unit, float(v)
+    for limit, u in _SCALED_UNITS.get(unit, []):
+        if abs(x) >= limit:
+            x, out_unit = x / (1e6 if u.startswith("G") else 1e3), u
+            break
+    txt = f"{x:,.0f}" if abs(x) >= 100 else f"{x:,.1f}"
+    if not en:
+        txt = txt.replace(",", " ").replace(".", ",").replace(" ", ".")
+    return f"{txt} {out_unit}"
+
+
 def _for_llm(result: dict, lang: str = "de") -> dict:
     """What the model sees of a tool result: the compact summary of find_* tools, or a result frame cut to
     MAX_ROWS_FOR_LLM rows (enough to describe it, without flooding the context)."""
@@ -229,27 +246,38 @@ def _for_llm(result: dict, lang: str = "de") -> dict:
         en = (lang or "de").lower().startswith("en")
         if s.pop("truncated", None):
             s["anzeige"] = (f"{total} results found (give this number). {shown} of them are shown on the map and in the "
-                            f"table; counts, sums and means in this result refer only to these {shown}." if en else
+                            f"table. There are no sums, means or counts by type for all {total}; do not give any." if en else
                             f"Gefunden: {total} Treffer (diese Zahl nennen). Auf der Karte und in der Tabelle stehen "
-                            f"{shown} davon; Anzahlen, Summen und Mittelwerte in diesem Ergebnis gelten nur für diese {shown}.")
+                            f"{shown} davon. Summen, Mittelwerte und Anzahlen nach Art gibt es für die {total} nicht; "
+                            f"nenne keine.")
+            # K26/K60/K14: the model quoted counts of the shown subset as if they were all hits -> leave them out
+            for k in [k for k in s if k.startswith(("sum_", "avg_", "with_", "on_state", "building_functions",
+                                                     "pet_14h_of_returned", "data_centers"))]:
+                s.pop(k)
         elif total is not None:
             s["anzeige"] = f"{total} results found, all shown." if en else f"Gefunden: {total} Treffer, alle angezeigt."
         if s.get("notes"):
             s["notes"] = [tr(n) for n in s["notes"]] if not (lang or "de").lower().startswith("de") else s["notes"]
-        return s
+        return {k: (_readable(v, "kWh/a", en) if k.endswith("_kwh") and isinstance(v, (int, float)) else v)
+                for k, v in s.items()}
     if "kind" not in result and isinstance(result.get("frame"), dict):  # frame + map layer, no own summary
         result = result["frame"]
     if "kind" in result:
         # on the English page the model must see English category values and notes, or it quotes them in German
         result = localize(result, lang)
+        en = (lang or "de").lower().startswith("en")
+        units = {f["name"]: f["unit"] for f in result["fields"] if f.get("unit") in _SCALED_UNITS}
         # statistical block ids (e.g. 1400750451000000) mean nothing to the reader; the model quoted them (ATM-014)
         hide = {"block"}
         return {
             "kind": result["kind"],
             "fields": [f["name"] for f in result["fields"] if f["name"] not in hide],
-            # without units the model guessed them (monthly values as "kWh/a", ATM-013)
-            "units": {f["name"]: f["unit"] for f in result["fields"] if f.get("unit") and f["name"] not in hide},
-            "rows": [{k: v for k, v in r.items() if k not in hide} for r in result["rows"][:MAX_ROWS_FOR_LLM]],
+            # without units the model guessed them (monthly values as "kWh/a", ATM-013); large energies and powers
+            # come as ready text ("3.154 GWh/a"), the model got "3,154 Mio. kWh" wrong (E12)
+            "units": {f["name"]: f["unit"] for f in result["fields"]
+                      if f.get("unit") and f["name"] not in hide and f["unit"] not in _SCALED_UNITS},
+            "rows": [{k: (_readable(v, units[k], en) if k in units and isinstance(v, (int, float)) else v)
+                      for k, v in r.items() if k not in hide} for r in result["rows"][:MAX_ROWS_FOR_LLM]],
             "total_rows": result["total"],
             **({"zeilen": f"Du siehst nur die ersten {MAX_ROWS_FOR_LLM} von {result['total']} Zeilen; die Anwendung "
                           f"zeigt alle {result['total']}. Nenne {result['total']} als Anzahl."}
