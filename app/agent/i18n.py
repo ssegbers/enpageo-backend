@@ -598,6 +598,12 @@ VIEW_EXACT = {
 def _view_title(t: str) -> str:
     if t in VIEW_EXACT:
         return VIEW_EXACT[t]
+    m = re.match(r"^(.+) \(die (\d+) größten von (\d+)\)$", t)
+    if m:
+        return f"{_view_title(m.group(1))} (largest {m.group(2)} of {m.group(3)})"
+    m = re.match(r"^(.+) und Abgleich mit erkannten Anlagen$", t)
+    if m:
+        return f"{tr(m.group(1))} and cross-check with detected units"
     m = re.match(r"^(\d+) Treffer$", t)
     if m:
         return f"{m.group(1)} results"
@@ -622,6 +628,13 @@ def localize_view(view: dict | None, lang: str | None) -> dict | None:
         view["title"] = _view_title(view["title"])
     if isinstance(view.get("rationale"), str):
         view["rationale"] = VIEW_EXACT.get(view["rationale"], view["rationale"])
+    # rows of a bar that are not the frame's (largest groups, value + cross-check) and their own fields
+    if isinstance(view.get("rows"), list):
+        view["rows"] = [{k: (tr(v) if k in _VALUE_FIELDS or k == "item" else v) for k, v in r.items()}
+                        for r in view["rows"]]
+    if isinstance(view.get("fields"), list):
+        view["fields"] = [{**f, "label": tr(f.get("label")), **({"unit": tr(f["unit"])} if f.get("unit") else {})}
+                          for f in view["fields"]]
     return view
 
 

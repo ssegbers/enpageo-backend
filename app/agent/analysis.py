@@ -1600,6 +1600,25 @@ def existing_networks(db: Session, bbox: str | None, polygon: dict | None = None
                          "source": r.source})
             features += [{"type": "Feature", "geometry": json.loads(r.ga), "properties": {"kind": "cooling", "name": r.name}},
                          {"type": "Feature", "geometry": json.loads(r.gp), "properties": {"kind": "cooling_plant", "name": r.plant}}]
+        if area and not rows:
+            # none within the radius: name the nearest known cooling network with its distance instead of nothing
+            r = db.execute(text(a_cte + f"""
+                SELECT n.*, {dist('n.area_geom')} AS d_area,
+                       ST_AsGeoJSON(ST_Transform(n.area_geom, 4326), 6) AS ga, ST_AsGeoJSON(ST_Transform(n.plant_geom, 4326), 6) AS gp
+                FROM core_base.cooling_network n, a ORDER BY d_area LIMIT 1"""), params).first()
+            if r is not None:
+                rows.append({"type": "Kältenetz (nächstgelegenes, außerhalb des Suchradius)", "name": r.name,
+                             "operator": r.operator, "distance_m": float(r.d_area),
+                             "capacity_mw": float(r.capacity_mw) if r.capacity_mw else None,
+                             "energy_mwh_a": float(r.energy_mwh_a) if r.energy_mwh_a else None,
+                             "length_km": float(r.length_km) if r.length_km else None,
+                             "temperatures": f"{r.t_supply_c:g}/{r.t_return_c:g} °C" if r.t_supply_c else None,
+                             "detail": f"Kältezentrale {r.plant}; Kunden u. a. {', '.join(r.customers[:4])}. {r.remark}",
+                             "source": r.source})
+                features += [{"type": "Feature", "geometry": json.loads(r.ga), "properties": {"kind": "cooling", "name": r.name}},
+                             {"type": "Feature", "geometry": json.loads(r.gp), "properties": {"kind": "cooling_plant", "name": r.plant}}]
+                notes.append(f"Im Gebiet und bis {params['dist']:.0f} m darum liegt kein bekanntes Kältenetz; "
+                             f"das nächstgelegene ist {r.name} in {float(r.d_area) / 1000:.1f} km Entfernung.")
     if kind in ("all", "heat"):
         local = db.execute(text(a_cte + f"""
             SELECT n.operator, count(*) AS n, min({dist('n.geom')}) AS d,
