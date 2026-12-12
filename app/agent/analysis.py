@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 from . import cooling
 from .frames import field, frame
 from .tools import (BUILDING_FUNCTION_PROP, EXTRA_FILTER_PROPS,
-                    CHILLER_CAPACITY_NOTE, CHILLER_CLASS_LABEL, COOLING_ACTUAL_NOTE, KWW_JOINS, OWNER_EXPR, extra_conditions, extra_sources,
-                    PROCESS_HEAT_PROP, SELECTION_PROPS, _build_search_geom_expr, building_function_condition,
-                    process_heat_condition, selection_condition, usage_condition)
+                    CHILLER_CAPACITY_NOTE, CHILLER_CLASS_LABEL, COOLING_ACTUAL_NOTE, EXTRA_JOINS, OWNER_EXPR, extra_conditions, extra_sources,
+                    SELECTION_PROPS, _build_search_geom_expr, building_function_condition,
+                    selection_condition, usage_condition)
 
 MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
 
@@ -80,22 +80,19 @@ METRICS = {
     "cooling_capacity": (f"SUM({cooling.CAPACITY})",
                          field("cooling_capacity", "quantitative", "benötigte Kälteleistung", "kW"),
                          ["cooling_mockup"]),
-    "kww_heat_demand": ("SUM(kh.heat_dhw_kwh_a)",
-                        field("kww_heat_demand", "quantitative", "Wärmebedarf KWW (Heizung + Warmwasser)", "kWh/a"),
-                        ["kww_heat"]),
     "pv_potential_kwp": ("SUM(pvp.potential_kwp)", field("pv_potential_kwp", "quantitative", "PV-Potenzial Dach", "kWp"),
                          ["pv_potential"]),
     "pv_installed_kwp": ("SUM(pvi.installed_kwp)",
                          field("pv_installed_kwp", "quantitative", "PV installiert (ab 30 kWp / öffentlich)", "kWp"),
                          ["pv_installed"]),
     "cooling_actual": ("SUM(cact.cooling_kwh_mean)",
-                       field("cooling_actual", "quantitative", "Kälteverbrauch (aus installierter Leistung)", "kWh/a"),
+                       field("cooling_actual", "quantitative", "bilanzierter Kälteenergieverbrauch (erkannte Anlagen)", "kWh/a"),
                        ["chillers", "chiller_estimate"]),
     "electricity_cooling": ("SUM(cact.electricity_kwh_mean)",
                             field("electricity_cooling", "quantitative", "Kältestrom (Schätzung, Mittel)", "kWh/a"),
                             ["chillers", "chiller_estimate"]),
     "chiller_capacity": ("SUM(cact.capacity_kw_mean)",
-                         field("chiller_capacity", "quantitative", "Kälteleistung erkannter Anlagen (geschätzt)", "kW"),
+                         field("chiller_capacity", "quantitative", "installierte Kälteleistung (erkannte Anlagen)", "kW"),
                          ["chillers", "chiller_estimate"]),
     "electricity_demand_cooling": (f"SUM({cooling.ELEC})",
                                    field("electricity_demand_cooling", "quantitative",
@@ -145,13 +142,23 @@ METRIC_BANDS = {
 # Cross-check of a demand-based metric with the estimate from detected chillers: (SQL, fields)
 CHECKS = {
     "cooling_demand": (", SUM(cact.cooling_kwh_mean) AS act, COUNT(cact.uuid) AS n_act",
-                       [field("cooling_actual", "quantitative", "Kälteverbrauch erkannter Anlagen (Abgleich)", "kWh/a"),
+                       [field("cooling_actual", "quantitative", "bilanzierter Kälteenergieverbrauch erkannter Anlagen (Abgleich)", "kWh/a"),
                         field("buildings_with_chiller", "quantitative", "Gebäude mit erkannter Anlage", "Gebäude"),
                         field("coverage_pct", "quantitative", "Anteil des Bedarfs, den erkannte Anlagen decken", "%")]),
     "cooling_capacity": (", SUM(cact.capacity_kw_mean) AS act, COUNT(cact.uuid) AS n_act",
-                         [field("cooling_actual", "quantitative", "installierte Kälteleistung erkannter Anlagen (heute)", "kW"),
+                         [field("cooling_actual", "quantitative", "installierte Kälteleistung erkannter Anlagen (Abgleich)", "kW"),
                           field("buildings_with_chiller", "quantitative", "Gebäude mit erkannter Anlage", "Gebäude"),
                           field("coverage_pct", "quantitative", "installiert heute im Verhältnis zu benötigt", "%")]),
+    "electricity_demand_cooling": (", SUM(cact.electricity_kwh_mean) AS act, COUNT(cact.uuid) AS n_act",
+                                   [field("cooling_actual", "quantitative", "Kältestrom erkannter Anlagen (Abgleich)", "kWh/a"),
+                                    field("buildings_with_chiller", "quantitative", "Gebäude mit erkannter Anlage", "Gebäude"),
+                                    field("coverage_pct", "quantitative", "Kältestrom erkannter Anlagen im Verhältnis zum Bedarfsfall", "%")]),
+    # electric power of the detected units = installed capacity / annual EER (electricity / cooling per building)
+    "electric_power_cooling": (", SUM(cact.capacity_kw_mean * cact.electricity_kwh_mean / NULLIF(cact.cooling_kwh_mean, 0)) AS act, "
+                               "COUNT(cact.uuid) AS n_act",
+                               [field("cooling_actual", "quantitative", "elektrische Leistung erkannter Anlagen (Abgleich)", "kW"),
+                                field("buildings_with_chiller", "quantitative", "Gebäude mit erkannter Anlage", "Gebäude"),
+                                field("coverage_pct", "quantitative", "installiert heute im Verhältnis zu benötigt", "%")]),
 }
 
 
@@ -169,7 +176,6 @@ def _band_fields(metric: str, metric_field: dict) -> list[dict]:
 _FILTER_PROPS = {
     "usage_zone_type": {"type": "string", "description": "Restrict to one usage type (same values and group words as find_buildings)."},
     "building_function": BUILDING_FUNCTION_PROP,
-    "process_heat": PROCESS_HEAT_PROP,
     **EXTRA_FILTER_PROPS,
     "postcodes": {"type": "array", "items": {"type": "string"}, "description": "Restrict to these Berlin postcodes; overrides the map view."},
     **SELECTION_PROPS,
@@ -191,11 +197,10 @@ AGGREGATE_BUILDINGS_SCHEMA = {
     "type": "object",
     "properties": {
         "metric": {"type": "string", "enum": list(METRICS),
-                   "description": "cooling_actual (estimated actual annual cooling of detected cooling units, kWh, with min/max band), "
+                   "description": "cooling_actual (balanced cooling energy consumption of detected cooling units, 'bilanzierter Kälteenergieverbrauch', kWh, with min/max band), "
                                   "electricity_cooling (their estimated electricity use, kWh, with band), chiller_capacity "
-                                  "(estimated installed capacity, kW), pv_potential_kwp (rooftop PV potential, solar cadastre), pv_installed_kwp (registered PV > 30 kWp "
-                                  "or public sector; small private systems missing), kww_heat_demand (annual kWh, heating + hot water after the KWW catalogue, gross floor area "
-                                  "x benchmark), heating_demand (annual kWh, sum), heating_specific (kWh per m² and year, "
+                                  "(installed cooling capacity of detected units, kW), pv_potential_kwp (rooftop PV potential, solar cadastre), pv_installed_kwp (registered PV > 30 kWp "
+                                  "or public sector; small private systems missing), heating_demand (annual kWh, sum), heating_specific (kWh per m² and year, "
                                   "area-weighted), cooling_demand (annual kWh, assumption per building function and "
                                   "age class in a scenario; comes with the consumption of detected chillers as cross-check), "
                                   "cooling_specific (kWh per m² and year), cooling_capacity (required kW = demand / "
@@ -231,7 +236,7 @@ DENSITY_GRID_SCHEMA = {
                                   "density: where both are high)"},
         "cell_m": {"type": "integer", "description": "Cell size in meters, 100-1000, default 250"},
         "top_n": {"type": "integer", "description": "Keep the n densest cells, default 400, max 1500"},
-        **{k: _FILTER_PROPS[k] for k in ("usage_zone_type", "building_function", "process_heat", "districts", "scope",
+        **{k: _FILTER_PROPS[k] for k in ("usage_zone_type", "building_function", "districts", "scope",
                                          *EXTRA_FILTER_PROPS)},
         **cooling.SCENARIO_PROPS,
     },
@@ -376,19 +381,18 @@ COLOR_METRICS = {
     "cooling_specific": (f"{cooling.ANNUAL} / NULLIF({cooling.AREA}, 0)", "spez. Kältebedarf", "kWh/(m²·a)", "cool",
                          ["cooling_mockup"]),
     "cooling_capacity": (cooling.CAPACITY, "benötigte Kälteleistung", "kW", "cool", ["cooling_mockup"]),
-    "cooling_actual": ("cact.cooling_kwh_mean", "Kälteverbrauch (aus installierter Leistung)", "kWh/a", "cool",
+    "cooling_actual": ("cact.cooling_kwh_mean", "bilanzierter Kälteenergieverbrauch (erkannte Anlagen)", "kWh/a", "cool",
                        ["chillers", "chiller_estimate"]),
     "electricity_demand_cooling": (cooling.ELEC, "Kältestrom bei Deckung des Bedarfs", "kWh/a", "cool", ["cooling_mockup"]),
     # simulated by HfT Stuttgart (SimStadt + EnergyPlus), so far only for the case study area
-    "cooling_simulated": ("csim.yearly_cooling_kwh", "Kältebedarf simuliert (SimStadt/EnergyPlus)", "kWh/a", "cool",
+    "cooling_simulated": ("csim.yearly_cooling_kwh", "simulierter Kältebedarf (wenn Solltemperaturen eingehalten)", "kWh/a", "cool",
                           ["simstadt_hft"]),
-    "cooling_simulated_specific": ("csim.specific_cooling_kwh_m2", "spez. Kältebedarf simuliert (SimStadt/EnergyPlus)",
+    "cooling_simulated_specific": ("csim.specific_cooling_kwh_m2", "spez. simulierter Kältebedarf (wenn Solltemperaturen eingehalten)",
                                    "kWh/(m²·a)", "cool", ["simstadt_hft"]),
     "cooling_peak_simulated": ("csim.peak_cooling_kw", "Kühllast simuliert (SimStadt/EnergyPlus)", "kW", "cool",
                                ["simstadt_hft"]),
     "heating_specific": ("e.cons_c2r2 / NULLIF(e.nrf_area, 0)", "spez. Heizwärmebedarf", "kWh/(m²·a)", "warm",
                          ["energymap_heating"]),
-    "kww_heat_demand": ("kh.heat_dhw_kwh_a", "Wärmebedarf KWW (Heizung + Warmwasser)", "kWh/a", "warm", ["kww_heat"]),
     "pv_potential_kwp": ("pvp.potential_kwp", "PV-Potenzial Dach", "kWp", "warm", ["pv_potential"]),
     "u_mean": ("env.u_mean", "mittlerer U-Wert (typisch)", "W/(m²K)", "warm", ["envelope_nais"]),
     "u_wall": ("env.u_wall", "U-Wert Wand (typisch)", "W/(m²K)", "warm", ["envelope_nais"]),
@@ -396,15 +400,13 @@ COLOR_METRICS = {
     "pet_14h": ("bcl.pet14h", "Wärmebelastung am Tag (PET 14 Uhr)", "°C", "warm", ["climate_model"]),
     "t_air_04h": ("bcl.t2m04h", "Lufttemperatur nachts (4 Uhr)", "°C", "warm", ["climate_model"]),
     "heated_area": ('pb."Heated area"', "beheizte Fläche", "m²", "cool", ["building_params"]),
-    "gross_floor_area": ("kh.bgf_m2", "Bruttogrundfläche", "m²", "cool", ["kww_heat"]),
     "year_built": (_YEAR, "Baujahr", "", "cool", ["building_params"]),
-    "storeys": ("kh.storeys", "Geschosse", "", "cool", ["kww_heat"]),
 }
 
 # categories: metric -> (SQL value per building, label, sources). Coloured with a fixed palette, plus counts per category.
 COLOR_CATEGORIES = {
     "construction_period": (PERIOD_EXPR, "Baualtersklasse", ["building_params"]),
-    "building_function": ("kg.gfk_name", "Gebäudefunktion (ALKIS)", ["kww_heat"]),
+    "building_function": ("kg.gfk_name", "Gebäudefunktion (ALKIS)", ["alkis_function"]),
     "usage_type": ('pb."PrimaryUsageZoneType"', "Nutzungsart", ["building_params"]),
     "plot_owner": (OWNER_EXPR, "Grundstückseigentum", ["state_property"]),
     "monument": (MONUMENT_EXPR, "Denkmalschutz", ["monuments"]),
@@ -633,8 +635,8 @@ TOOLS = [
         "description": (
             "Colour every building in the area by a value on the map (choropleth with legend): cooling demand, "
             "specific cooling demand, required capacity, consumption of detected chillers, chiller electricity, "
-            "specific heating demand, KWW heat demand, rooftop PV potential, heated area, gross floor area, year built, "
-            "storeys, U-values, heat stress, or by a category: construction period, building function, usage type, "
+            "specific heating demand, rooftop PV potential, heated area, year built, "
+            "U-values, heat stress, or by a category: construction period, building function, usage type, "
             "plot ownership, heritage protection. Use for 'färbe die Gebäude nach ...', "
             "'wie ist der Kühlbedarf im Gebiet verteilt', 'zeige das PV-Potenzial im Gebiet'."
         ),
@@ -696,7 +698,7 @@ TOOLS = [
             "network on Berlin's streets, shown on the map as coloured street sections with their house connection lines. Use for 'wo ist die "
             "Kälteliniendichte / Wärmeliniendichte am höchsten', 'wo lohnt sich ein Kältenetz / Wärmenetz am meisten', "
             "network suitability along streets. Higher line density = more demand per metre of pipe = more favourable "
-            "for a network. Heat = KWW (heating + hot water); cooling = placeholder assumption, not a simulation. "
+            "for a network. Heat = EnergyMap (heating + hot water); cooling = placeholder assumption, not a simulation. "
             "Also has 2045 climate scenarios and measures, but only for this line density."
         ),
         "input_schema": LINE_DENSITY_SCHEMA,
@@ -840,8 +842,6 @@ def _filter_sql(params: dict, usage_zone_type, min_year_built, max_year_built, d
     if building_function and db is not None:
         # unknown function name -> no rows (the frame then says so) rather than silently ignoring the filter
         cond.append(building_function_condition(db, building_function, params) or "FALSE")
-    if process_heat is not None:
-        cond.append(process_heat_condition(process_heat))
     if min_year_built is not None:
         cond.append(f"{_YEAR} >= :min_year_built")
         params["min_year_built"] = min_year_built
@@ -856,7 +856,7 @@ _BASE = """
     LEFT JOIN emc.param_building pb ON pb.bldg_uuid = b.uuid
     LEFT JOIN emp.emblive e ON e.uuid = b.uuid
     LEFT JOIN core_bldg.usage_cooling_profile ucp ON ucp.usage_zone_type = pb."PrimaryUsageZoneType"
-    """ + cooling.COOL_JOIN + KWW_JOINS + "\n"
+    """ + cooling.COOL_JOIN + EXTRA_JOINS + "\n"
 # simulated cooling demand, joined only where needed (on every query it cost ~1 s Berlin-wide)
 _BASE_SIM = _BASE + "    LEFT JOIN core_bldg.v_cooling_simulated csim ON csim.bldg_uuid = b.uuid\n"
 
@@ -920,13 +920,14 @@ def aggregate_buildings(db: Session, bbox: str | None, polygon: dict | None = No
     query = {**extra, "metric": metric, "group_by": group_by, "districts": districts, "scope": scope, "postcodes": postcodes,
              "usage_zone_type": usage_zone_type, "min_year_built": min_year_built, "max_year_built": max_year_built,
              "top_n": top_n, "share_of_total": share_of_total, "building_function": building_function,
-             "process_heat": process_heat, **(sc if metric in SCENARIO_METRICS else {})}
-    cooling_notes = ([cooling.note(sc)] + ([cooling.ACTUAL_NOTE] if metric == "cooling_demand" else [])
+             **(sc if metric in SCENARIO_METRICS else {})}
+    cooling_notes = ([cooling.note(sc)] + ([cooling.ACTUAL_NOTE] if metric in CHECKS else [])
                      + (["Kältestrom = Kältebedarf / Leistungszahl der Kälteerzeugung je Nutzung (luftgekühlt 2,7, "
                          "wassergekühlt 3,9; Annahme), wenn der ganze Bedarf mit Kälteanlagen gedeckt wird."]
                         if metric in ("electricity_demand_cooling", "electric_power_cooling", "waste_heat_demand") else [])
                      + (["Benötigte Kälteleistung = Kältebedarf / Volllaststunden der Nutzung (Annahme)."]
-                        if metric == "cooling_capacity" else []))
+                        if metric in ("cooling_capacity", "electric_power_cooling") else [])
+                     + (["Elektrische Leistung = benötigte Kälteleistung / Leistungszahl: Leistungsaufnahme bei Volllast (Auslegung), kein Durchschnitt über das Jahr."] if metric == "electric_power_cooling" else []))
     if not group_by:
         notes = ([COOLING_ACTUAL_NOTE] if metric in ACTUAL_METRICS else
                  cooling_notes if metric in SCENARIO_METRICS else [])
@@ -1117,7 +1118,8 @@ def _scenario_groups(db: Session, bbox, polygon, quantity: str, districts, scope
         SELECT cb.measures_apply AS ma, cb.setpoint_base_c AS sb,
                SUM(cb.kwh_min {div['min']}) AS s_min, SUM(cb.kwh_std {div['std']}) AS s_std,
                SUM(cb.kwh_max {div['max']}) AS s_max, COUNT(*) AS n,
-               SUM(cact.cooling_kwh_mean) AS act, COUNT(cact.uuid) AS n_act
+               SUM({'cact.electricity_kwh_mean' if quantity == 'electricity' else 'cact.cooling_kwh_mean'}) AS act,
+               COUNT(cact.uuid) AS n_act
         {_BASE} {join}
         WHERE cb.uuid IS NOT NULL {where_area} {where_filter}
         GROUP BY 1, 2"""), params).all()
@@ -1196,7 +1198,8 @@ def cooling_scenarios(db: Session, bbox: str | None, polygon: dict | None = None
         notes.append("Kältestrom = Kältebedarf / Leistungszahl der Kälteerzeugung je Nutzung (luftgekühlt 2,7, "
                      "wassergekühlt 3,9; Annahme), wenn der ganze Bedarf mit Kälteanlagen gedeckt wird.")
     if n_act:
-        notes.append(f"Abgleich: Kälteverbrauch erkannter Anlagen heute {round(act / 1000):,} MWh/a an {n_act} Gebäuden."
+        what = "Kältestrom" if quantity == "electricity" else "bilanzierter Kälteenergieverbrauch"
+        notes.append(f"Abgleich: {what} erkannter Anlagen heute {round(act / 1000):,} MWh/a an {n_act} Gebäuden."
                      .replace(",", "."))
     fr = frame(kind, fields, rows, ["cooling_mockup", "building_params"] + (["chillers", "chiller_estimate"] if n_act else []),
                total=len(rows), query=query, notes=notes)
@@ -1264,7 +1267,7 @@ def simulated_notes(db: Session) -> list[str]:
         FROM core_bldg.simulation_run r ORDER BY r.run_id DESC LIMIT 1""")).first()
     if not run:
         return ["Simulierter Kältebedarf liegt noch für kein Gebiet vor."]
-    return [f"Simulierter Kältebedarf: {run.provider}, {run.method}, Wetterjahr {run.weather}; bisher nur für "
+    return [f"Simulierter Kältebedarf (wenn Solltemperaturen eingehalten): {run.provider}, {run.method}, Wetterjahr {run.weather}; bisher nur für "
             f"das Gebiet {run.label} ({run.n} Gebäude)."]
 
 
@@ -1315,12 +1318,12 @@ def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None
     features = [{"type": "Feature", "geometry": None, "properties": {"bldg_uuid": r.uuid, "value": round(float(r.v))}}
                 for r in values]
     fr = frame("aggregate", [grp_field, field("building_count", "quantitative", "Anzahl Gebäude", "Gebäude"),
-                             field("cooling_simulated_mwh", "quantitative", "Kältebedarf simuliert", "MWh/a"),
-                             field("cooling_simulated_specific", "quantitative", "spez. Kältebedarf simuliert", "kWh/(m²·a)"),
+                             field("cooling_simulated_mwh", "quantitative", "simulierter Kältebedarf (wenn Solltemperaturen eingehalten)", "MWh/a"),
+                             field("cooling_simulated_specific", "quantitative", "spez. simulierter Kältebedarf (wenn Solltemperaturen eingehalten)", "kWh/(m²·a)"),
                              field("cooling_peak_kw", "quantitative", "Kühllast simuliert", "kW"),
                              field("full_load_hours", "quantitative", "Volllaststunden", "h/a"),
                              field("cooling_estimate_mwh", "quantitative", "Kältebedarf Kennwert-Annahme", "MWh/a")],
-               rows, ["simstadt_hft", "cooling_mockup", "kww_heat"], total=len(rows),
+               rows, ["simstadt_hft", "cooling_mockup"], total=len(rows),
                query={"group_by": group_by, "whole_case_study": whole_case_study or None}, notes=notes)
     fr["geo"] = True
     return {"layer": "building_values_cool", "geojson": {"type": "FeatureCollection", "features": features},
@@ -1511,7 +1514,12 @@ def heat_stress_map(db: Session, bbox: str | None, polygon: dict | None = None, 
                       "scope": scope, "address": address, "place": place}, notes=notes)
     fr["geo"] = True
     return {"layer": "cells_warm", "geojson": {"type": "FeatureCollection", "features": features, "legend_unit": unit},
-            "frame": fr, "summary_for_llm": {"areas": len(rows), "unit": unit, "metric": label, "hottest": out[:5],
+            "frame": fr, "summary_for_llm": {"areas": len(rows), "unit": unit, "metric": label,
+                                             "hottest": [{k: v for k, v in r.items() if k != "block"} for r in out[:5]],
+                                             # fixed wording: the model gave PET a year 2030 and other thresholds (ATM-015)
+                                             "zeitbezug": "Diese Werte gelten für den Ist-Zustand (Klimamodell Berlin "
+                                                          "2022), nicht für 2030, 2045 oder ein Klimaszenario. Sage das "
+                                                          "so. Stark heißt PET über 35 °C, extrem heißt über 41 °C.",
                                              "notes": notes}}
 
 
@@ -2254,13 +2262,19 @@ def indoor_overheating(db: Session, bbox: str | None, polygon: dict | None = Non
         {_BASE} {INDOOR_JOIN} {join}
         WHERE true {where_area}
         ORDER BY il.days_over DESC, il.hours_over_26 DESC LIMIT 40000"""), params).all()
-    n = len(rows)
-    over = [r for r in rows if (r.days_over or 0) > nd]
+    # real counts: the rows above stop at 40 000 for the map, the totals must not (K5 said "0 von 40000")
+    cnt = db.execute(text(f"""
+        SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE COALESCE(il.days_over, 0) > :nd_cnt) AS over
+        {_BASE} {INDOOR_JOIN} {join}
+        WHERE true {where_area}"""), {**params, "nd_cnt": nd}).one()
+    n = cnt.n
+    over = range(cnt.over)  # only its length is used
     out = [{"rank": k + 1, "bldg_uuid": r.uuid, "address": _address_text(r), "building_function": r.bezgfk,
             "age_class": r.age_class, "days_over": r.days_over, "hours_over_26": r.hours_over_26,
             "max_op_c": float(r.max_op_c)} for k, r in enumerate(rows[:params["top"]])]
+    # an address or place: show its buildings even at 0 days, so the map moves there (E16 stayed elsewhere)
     features = [{"type": "Feature", "geometry": None, "properties": {"bldg_uuid": r.uuid, "value": r.days_over}}
-                for r in rows if r.days_over]
+                for r in rows if r.days_over or ((address or place) and r.days_over is not None)]
     notes = base_notes + [f"Maßnahmen: {', '.join(cooling.MEASURE_LABEL[m] for m in sc['measures']) or 'keine'}. "
                           f"{len(over)} von {n} Gebäuden liegen über {nd} Tagen: dort wäre eine Kühlung "
                           f"(Klimaanlage) unvermeidlich."]
