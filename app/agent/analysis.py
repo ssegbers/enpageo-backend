@@ -263,7 +263,7 @@ REPORT_MISSING_SCHEMA = {
     "properties": {
         "topic": {"type": "string", "enum": ["climate_scenarios", "measures", "indoor_temperature", "outdoor_heat",
                                              "electricity", "pv", "cooling_networks", "chiller_capacity",
-                                             "other_city", "ownership", "building_physics", "data_centers"],
+                                             "other_city", "ownership", "building_physics", "data_centers", "process_heat"],
                   "description": "Which data the question needs and the map does not have."},
         "place": {"type": "string", "description": "With other_city: the place asked about"},
     },
@@ -783,6 +783,8 @@ MISSING = {
                          "sind nicht öffentlich; versorgte Gebiete, Nahwärmenetze und bekannte Kältenetze sind da (existing_networks)"),
     "chiller_capacity": ("gemessene Kälteleistungen je erkannter Anlage",
                          "es gibt die KIT-Schätzung je Anlage aus dem Luftbild (Metrik chiller_capacity, mit Spanne; find_chillers je Anlage)"),
+    "process_heat": ("Prozesswärme und Prozessabwärme je Gebäude",
+                     "sind nicht im Datenbestand; die Abwärme der Kälteerzeugung gibt es (Metriken waste_heat_demand, waste_heat_actual)"),
     "other_city": ("Gebäudedaten außerhalb Berlins", "Stuttgart und Korbach folgen im Projekt, weitere Städte sind nicht vorgesehen"),
     "ownership": ("Eigentum außer dem Land Berlin (Bund, Private, Gesellschaften, Wohnungsbaugesellschaften) je Gebäude",
                   "landeseigene Grundstücke sind da (Filter owner), andere Eigentümergruppen gibt es nur als Anteil je Planungsraum"),
