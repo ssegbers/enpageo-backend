@@ -219,7 +219,7 @@ def _text_tool_calls(content: str | None) -> list:
     return calls
 
 
-_SCALED_UNITS = {"kWh/a": [(1e7, "GWh/a"), (1e4, "MWh/a")], "kWh": [(1e7, "GWh"), (1e4, "MWh")],
+_SCALED_UNITS = {"kWh/a": [(1e6, "GWh/a"), (1e4, "MWh/a")], "kWh": [(1e6, "GWh"), (1e4, "MWh")],
                  "kW": [(1e4, "MW")]}
 
 
