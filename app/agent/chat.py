@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from . import analysis, cooling
 from .i18n import localize, localize_geojson, localize_view, tr
-from .presentation import choose
+from .presentation import MODEL_SYSTEM_PROMPT, choose, describe_frame, parse_choice
 from .tools import TOOLS, execute_tool, to_openai_tools
 
 log = logging.getLogger(__name__)
@@ -412,15 +412,39 @@ def _empty_reply(frame: dict | None, lang: str = "de") -> str:
             "Dazu habe ich keine Antwort gefunden. Kannst du die Frage anders stellen?")
 
 
-def _presentation(frame_result: dict | None, lang: str = "de", chooser: str = "rule") -> dict:
+def ask_view(question: str, shape_text: str | None, model: str | None = None) -> dict | None:
+    """Representation chosen by the language model (chooser "model", condition c of the benchmark): one call with
+    MODEL_SYSTEM_PROMPT, the question and, if given, the frame's shape in words. None if the model does not answer."""
+    import httpx
+    user = f"Frage: {question}"
+    if shape_text:
+        user += f"\nDas Werkzeug hat bereits ein Ergebnis geliefert. Seine Form (ohne Werte): {shape_text}"
+    body = {"model": model or OLLAMA_MODEL, "stream": False, "format": "json", "options": {"temperature": 0},
+            "messages": [{"role": "system", "content": MODEL_SYSTEM_PROMPT}, {"role": "user", "content": user}]}
+    cert = (OLLAMA_CLIENT_CERT, OLLAMA_CLIENT_KEY) if OLLAMA_CLIENT_CERT and OLLAMA_CLIENT_KEY else None
+    t0 = time.time()
+    try:
+        with httpx.Client(cert=cert, timeout=170.0) as client:
+            r = client.post(f"{OLLAMA_BASE_URL}/api/chat", json=body)
+        r.raise_for_status()
+        raw = (r.json().get("message") or {}).get("content") or ""
+    except Exception as e:  # noqa: BLE001 - without an answer the rule decides
+        log.warning("view choice by the language model failed: %r", e)
+        return None
+    return {**parse_choice(raw), "raw": raw[:200], "seconds": round(time.time() - t0, 1)}
+
+
+def _presentation(frame_result: dict | None, lang: str = "de", chooser: str = "rule", question: str | None = None,
+                  model: str | None = None) -> dict:
     """Result frame plus the chosen view for the frontend (chooser: presentation.CHOOSERS)."""
     if not frame_result:
         return {}
     # the view is chosen on the German frame (labels don't matter to it), then the frame is translated
+    wish = ask_view(question, describe_frame(frame_result), model) if chooser == "model" and question else None
     fr = localize(cooling.with_demand_note(frame_result), lang)
     if fr.get("notes"):
         fr = {**fr, "notes": [_clean_note(n) for n in fr["notes"]]}
-    return {"frame": fr, "view": localize_view(choose(frame_result, chooser), lang)}
+    return {"frame": fr, "view": localize_view(choose(frame_result, chooser, wish), lang)}
 
 
 def _geometry_context_note(polygon: dict | None) -> str:
@@ -612,7 +636,7 @@ def _run_chat_ollama(db: Session, message: str, bbox: str, polygon: dict | None,
                         continue
                     reply = _NO_DATA_REPLY[lang if lang in _NO_DATA_REPLY else "de"]
                 return {"reply": reply, "geojson": geojson_result, "layer": layer_result,
-                        **_presentation(frame_result, lang, chooser)}
+                        **_presentation(frame_result, lang, chooser, message, model)}
             called_tool = True
 
             messages.append(
@@ -646,7 +670,7 @@ def _run_chat_ollama(db: Session, message: str, bbox: str, polygon: dict | None,
             "reply": "Entschuldigung, das hat zu viele Schritte gebraucht. Kannst du die Frage konkreter stellen?",
             "geojson": geojson_result,
             "layer": layer_result,
-            **_presentation(frame_result, lang, chooser),
+            **_presentation(frame_result, lang, chooser, message, model),
         }
     finally:
         # The OpenAI SDK never closes a caller-supplied http_client, so without this every

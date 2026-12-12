@@ -1,0 +1,832 @@
+[
+ {
+  "nr": "1 | 51",
+  "question": "Welche Gebäude im markierten Gebiet überschreiten ab welchem Jahr bei starkem Klimawandel kritische Innenraumtemperaturen? (>26°,>30°,>35°)",
+  "type": "zeitlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Einzelne Zahl",
+   "Karte"
+  ],
+  "marked_area": true,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "2 | 22 | 63",
+  "question": "Welche Gebiete in der Stadt haben eine hohe Dichte an Kältebedarfen z.B. in 2040, wo ein Kältenetz eventuell sinnvoll wäre?",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "3",
+  "question": "Wo gibt es große Überschneidungen von Wärme und Kältebedarfen sodass sich eine integrierte Versorgung z.B. in Form eines kalten Nahwärmenetzes eignen würde?",
+  "type": "vergleichend",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "4",
+  "question": "Welchen Effekt auf den Kühlbedarf kann ich beim Bürogebäude Beuthstraße 7 erzielen wenn dort Nachtlüften angewendet / neue Fenster eingebaut / Stadtgrün gepflanzt wird?",
+  "type": "zeitlich",
+  "majority": "Balkendiagramm",
+  "combination": [
+   "Kurzer Text",
+   "Einzelne Zahl",
+   "Balkendiagramm",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Einzelne Zahl",
+   "Balkendiagramm"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "5",
+  "question": "Wenn die anderen Maßnahmen ausgereizt sind, wo wird im Jahr 2035 der Einbau einer Klimaanlage unvermeidlich (z.B. Innenraumtemperatur >30° für mehr als 10 Tage im Jahr)?",
+  "type": "zeitlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Einzelne Zahl"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "6",
+  "question": "Wie unterscheidet sich der Kältebedarf von Schulen und KiTas im Stadtgebiet von dem von Verwaltungsgebäuden?",
+  "type": "vergleichend",
+  "majority": "Balkendiagramm",
+  "combination": [
+   "Balkendiagramm",
+   "Kurzer Text",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Balkendiagramm",
+   "Balkendiagramm"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "7",
+  "question": "Welcher Anteil des errechneten theoretischen Kältebedarfs im markierten Gebiet wird bereits über die erkannten Kühlgeräte abgedeckt?",
+  "type": "vergleichend",
+  "majority": "Balkendiagramm",
+  "combination": [
+   "Einzelne Zahl",
+   "Balkendiagramm",
+   "Kurzer Text"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Einzelne Zahl",
+   "Balkendiagramm"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "8",
+  "question": "Wie heiß wird es im Jahr 2035 im Sommer in der Turmstraße sein?",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Einzelne Zahl",
+   "Karte",
+   "Liniendiagramm",
+   "Kurzer Text"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Liniendiagramm",
+   "Karte"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "9",
+  "question": "Wie hoch ist die aktuelle und zukünftige installierte Kälteleistung in der Friedrichstraße?",
+  "type": "merkmalsbezogen",
+  "majority": null,
+  "combination": [
+   "Liniendiagramm",
+   "Tabelle",
+   "Karte"
+  ],
+  "ratings_main": [
+   "Einzelne Zahl",
+   "Liniendiagramm",
+   "Karte"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "10",
+  "question": "Wie hoch ist das Potenzial für Nachtkühlung rund um den Boxhagener Platz?",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Einzelne Zahl",
+   "Kurzer Text"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Einzelne Zahl"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "11",
+  "question": "Welche Sanierungsmaßnahmen können beim Wohnhaus Urbanstraße 84 dazu führen, dass nur eine natürliche Klimatisierung ausreichend ist?",
+  "type": "merkmalsbezogen",
+  "majority": "Kurzer Text",
+  "combination": [
+   "Kurzer Text"
+  ],
+  "ratings_main": [
+   "Kurzer Text",
+   "Kurzer Text",
+   "Kurzer Text"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "12 | 59",
+  "question": "Zeige mir das Quartier mit dem größten Kältebedarf.",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Tabelle",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "47 | 18 | 13",
+  "question": "Zeig mir alle Gebäude, die bereits eine Kälteanlage haben.",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Einzelne Zahl",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "14",
+  "question": "Welche kommunalen Liegenschaften haben einen Kältebedarf?",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "16 | 17 | 64",
+  "question": "Was sind die Kühllasten und Kältebedarfe der Bestandsgebäude Beuthstraße 7, Claire-Waldoff-Straße 7 und Bachstraße 12",
+  "type": "merkmalsbezogen",
+  "majority": "Liniendiagramm",
+  "combination": [
+   "Tabelle",
+   "Liniendiagramm"
+  ],
+  "ratings_main": [
+   "Tabelle",
+   "Liniendiagramm",
+   "Liniendiagramm"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "21",
+  "question": "Gibt es in der Nähe des Untersuchungsgebiets Kältenetz",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Kurzer Text",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "23",
+  "question": "Welche Krankenhauser, schulen oder anderen sensitiv Gebäude sind am stärksten von sommerlicher Überhitzing betroffen?",
+  "type": "merkmalsbezogen",
+  "majority": "Karte",
+  "combination": [
+   "Kurzer Text",
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "24",
+  "question": "Wo liegen aktuell die Schwerpunkte von Wärmebelastung und Kühlbedarf im ausgewählten Gebiet?",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "25",
+  "question": "Wie verändern sich die Schwerpunkte von Wärmebelastung und Kühlbedarf bis 2045 unter den gewählten Klimaszenarien?",
+  "type": "vergleichend",
+  "majority": null,
+  "combination": [
+   "Liniendiagramm",
+   "Tabelle",
+   "Karte"
+  ],
+  "ratings_main": [
+   "Liniendiagramm",
+   "Karte",
+   "Kurzer Text"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "26",
+  "question": "Zeige mir Gebäude mit hoher Wärmebelastung, bei denen kein Kühlsystem festgestellt wurde.",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "27",
+  "question": "Welche Gebäude würden am meisten von passiven Maßnahmen wie außenliegender Verschattung, Nachtlüftung, Sanierung oder Begrünung profitieren?",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "28",
+  "question": "Welche Maßnahmenkombination reduziert Wärmebelastung und Kühlbedarf im ausgewählten Gebiet am wirksamsten?",
+  "type": "vergleichend",
+  "majority": "Balkendiagramm",
+  "combination": [
+   "Tabelle",
+   "Balkendiagramm"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Tabelle",
+   "Balkendiagramm"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "29 | 44",
+  "question": "Wie hoch wird der zusätzliche Strombedarf durch Kühlung bis 2045 sein?",
+  "type": "zeitlich",
+  "majority": "Einzelne Zahl",
+  "combination": [
+   "Einzelne Zahl",
+   "Kurzer Text"
+  ],
+  "ratings_main": [
+   "Einzelne Zahl",
+   "Einzelne Zahl",
+   "Kurzer Text"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "30",
+  "question": "Könnte die lokale PV-Stromerzeugung den Kühlbedarf der Schule Luitpoldstraße 38 während des Tages decken?",
+  "type": "räumlich",
+  "majority": null,
+  "combination": [
+   "Kurzer Text",
+   "Balkendiagramm",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Kurzer Text",
+   "Liniendiagramm"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "31",
+  "question": "Welche Gebäude oder Quartiere sollten zuerst für Kühlungs- und Hitzeschutzmaßnahmen priorisiert werden und warum?",
+  "type": "merkmalsbezogen",
+  "majority": "Karte",
+  "combination": [
+   "Kurzer Text",
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "32",
+  "question": "Wie stark können Maßnahmen wie Begrünung, Verschattung, Nachtlüftung und Sanierung die Wärmebelastung und den Kühlbedarf in den identifizierten Gebieten reduzieren?",
+  "type": "gemischt",
+  "majority": "Balkendiagramm",
+  "combination": [
+   "Tabelle",
+   "Kurzer Text",
+   "Balkendiagramm"
+  ],
+  "ratings_main": [
+   "Tabelle",
+   "Balkendiagramm",
+   "Balkendiagramm"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "33 | 54",
+  "question": "Wie hoch ist die höchste elektrische Leistung durch Kälteanlagen über das ganze Jahr 2026 im markierten Gebiet?",
+  "type": "merkmalsbezogen",
+  "majority": "Einzelne Zahl",
+  "combination": [
+   "Einzelne Zahl",
+   "Balkendiagramm"
+  ],
+  "ratings_main": [
+   "Einzelne Zahl",
+   "Einzelne Zahl",
+   "Karte"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "34",
+  "question": "Wie setzt sich der aktuelle jährliche Strombedarf im eingezeichneten Gebiet zusammen?",
+  "type": "merkmalsbezogen",
+  "majority": "Sunburst / Anteile",
+  "combination": [
+   "Sunburst / Anteile",
+   "Tabelle",
+   "Balkendiagramm"
+  ],
+  "ratings_main": [
+   "Sunburst / Anteile",
+   "Sunburst / Anteile",
+   "Sunburst / Anteile"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "35",
+  "question": "In welchem Zeitraum ist der Strombedarf im gekennzeichneten Gebiet am höchsten?",
+  "type": "merkmalsbezogen",
+  "majority": "Balkendiagramm",
+  "combination": [
+   "Liniendiagramm",
+   "Balkendiagramm",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Liniendiagramm",
+   "Balkendiagramm",
+   "Balkendiagramm"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "36 | 37",
+  "question": "Wie hoch ist der spezifische Kältebedarf nach Gebäudekategorie in dem Markierten Gebiet?",
+  "type": "merkmalsbezogen",
+  "majority": "Balkendiagramm",
+  "combination": [
+   "Tabelle",
+   "Balkendiagramm"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Balkendiagramm",
+   "Balkendiagramm"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "38",
+  "question": "Wie hoch wäre die Entwicklung des Strombedarfs wenn alle Gebäude ihren Kältebedarf über Kälteanlagen abdecken im Vergleich zu den aktuell installierten Kälteanlagen im markierten Gebiet?",
+  "type": "zeitlich",
+  "majority": null,
+  "combination": [
+   "Tabelle",
+   "Balkendiagramm"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Liniendiagramm",
+   "Kurzer Text"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "39",
+  "question": "Welche Auswirkung hat eine 100 % Durchdringung von Kälteanlagen bei Wohngebäuden auf die maximale elektrische Leistung im Vergleich zu der aktuellen installierten Kälteanlagen im markierten Gebiet?",
+  "type": "zeitlich",
+  "majority": null,
+  "combination": [
+   "Liniendiagramm",
+   "Balkendiagramm",
+   "Einzelne Zahl"
+  ],
+  "ratings_main": [
+   "Liniendiagramm",
+   "Kurzer Text",
+   "Balkendiagramm"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "40",
+  "question": "Wie entwickelt sich der Kältebedarf im markierten Gebiet bis zum Jahr 2045 wenn man die für 2045 prognostizierten Wetterdaten annimmt?",
+  "type": "zeitlich",
+  "majority": "Liniendiagramm",
+  "combination": [
+   "Kurzer Text",
+   "Liniendiagramm"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Liniendiagramm",
+   "Liniendiagramm"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "41",
+  "question": "Wie viele Gebäude wurden vor 1950 gebaut?",
+  "type": "räumlich",
+  "majority": "Einzelne Zahl",
+  "combination": [
+   "Einzelne Zahl",
+   "Karte"
+  ],
+  "ratings_main": [
+   "Einzelne Zahl",
+   "Einzelne Zahl",
+   "Einzelne Zahl"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "42 | 56",
+  "question": "Wie ist der Kühlbedarf in diesem Gebiet verteilt?",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "43",
+  "question": "Wie weit kann der Kühlbedarf in diesem Gebiet gesenkt werden, wenn man an der Straße alle 15 m einen Baum pflanzt?",
+  "type": "vergleichend",
+  "majority": "Balkendiagramm",
+  "combination": [
+   "Balkendiagramm",
+   "Kurzer Text",
+   "Karte"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Balkendiagramm",
+   "Balkendiagramm"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "45",
+  "question": "Wie ändert sich der Kältebedarf in meinem Gebiet bis 2045, wenn ich alle 4 Jahre ein öffentliches Gebäude saniere?",
+  "type": "zeitlich",
+  "majority": "Liniendiagramm",
+  "combination": [
+   "Karte",
+   "Liniendiagramm",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Liniendiagramm",
+   "Balkendiagramm",
+   "Liniendiagramm"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "46",
+  "question": "Welchen Kühlbedarf wird der Bezirk Pankow im Jahr 2045 haben?",
+  "type": "gemischt",
+  "majority": "Einzelne Zahl",
+  "combination": [
+   "Einzelne Zahl",
+   "Kurzer Text"
+  ],
+  "ratings_main": [
+   "Einzelne Zahl",
+   "Einzelne Zahl",
+   "Kurzer Text"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "49",
+  "question": "Welchen Anteil haben Wohngebäude am gesamten Kältebedarf im Bezirk Spandau?",
+  "type": "vergleichend",
+  "majority": null,
+  "combination": [
+   "Sunburst / Anteile",
+   "Einzelne Zahl"
+  ],
+  "ratings_main": [
+   "Einzelne Zahl",
+   "Sunburst / Anteile",
+   "Kurzer Text"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "50",
+  "question": "Wo gibt es kühlere Orte während einer Hitzewelle, im Umkreis von 10 km um den Alexanderplatz?",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "52",
+  "question": "Wie groß sollte eine Klimaanlage für das Bürogebäude Invalidenstraße 29 sein, und wie viel Strom max, und wie viel Strom pro Jahr?",
+  "type": "gemischt",
+  "majority": "Tabelle",
+  "combination": [
+   "Einzelne Zahl",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Tabelle",
+   "Tabelle",
+   "Kurzer Text"
+  ],
+  "marked_area": false,
+  "placeholder_replaced": true
+ },
+ {
+  "nr": "55",
+  "question": "Was ist der monatliche/tägliche Kühlbedarf im gewählten Gebiet",
+  "type": "räumlich",
+  "majority": null,
+  "combination": [
+   "Liniendiagramm",
+   "Balkendiagramm"
+  ],
+  "ratings_main": [
+   "Balkendiagramm",
+   "Liniendiagramm",
+   "Kurzer Text"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "57",
+  "question": "Zeige mir die Gebäude mit den schlechtesten U-Werten an",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "58",
+  "question": "Zeige mir das PV-Aufdachpotenzial im gewählten Gebiet an",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": true
+ },
+ {
+  "nr": "60",
+  "question": "Welche Gebäude aus der Gründerzeit haben den höchsten Kühlbedarf",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle",
+   "Kurzer Text"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "61",
+  "question": "Wie viele Gebäude in Berlin Mitte haben einen oder mehrere Zellenkühltürme auf dem Dach?",
+  "type": "merkmalsbezogen",
+  "majority": "Einzelne Zahl",
+  "combination": [
+   "Einzelne Zahl",
+   "Kurzer Text",
+   "Tabelle",
+   "Karte"
+  ],
+  "ratings_main": [
+   "Tabelle",
+   "Einzelne Zahl",
+   "Einzelne Zahl"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "62",
+  "question": "Welche Gebäude in Berlin Spandau haben eine benötigte Kälteleistung größer als 2 MW?",
+  "type": "merkmalsbezogen",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "65",
+  "question": "Wie wird sich der Kältebedarf der Charité in den nächsten 30 Jahren verändern?",
+  "type": "zeitlich",
+  "majority": "Liniendiagramm",
+  "combination": [
+   "Tabelle",
+   "Liniendiagramm",
+   "Balkendiagramm"
+  ],
+  "ratings_main": [
+   "Liniendiagramm",
+   "Balkendiagramm",
+   "Liniendiagramm"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "66",
+  "question": "Zeige mir alle Gebäude mit einer benötigten Kälteleistung größer 1 MW, die weniger als 3 km vom Tiergarten entfernt sind.",
+  "type": "räumlich",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ },
+ {
+  "nr": "67",
+  "question": "Zeige mir alle Rechenzentren in Berlin und deren Kältebedarf.",
+  "type": "merkmalsbezogen",
+  "majority": "Karte",
+  "combination": [
+   "Karte",
+   "Tabelle"
+  ],
+  "ratings_main": [
+   "Karte",
+   "Karte",
+   "Karte"
+  ],
+  "marked_area": false
+ }
+]
