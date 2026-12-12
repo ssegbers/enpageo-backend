@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import time
@@ -7,10 +8,12 @@ from types import SimpleNamespace
 import anthropic
 from sqlalchemy.orm import Session
 
-from . import analysis
+from . import analysis, cooling
 from .i18n import localize, localize_geojson, localize_view, tr
 from .presentation import choose
 from .tools import TOOLS, execute_tool, to_openai_tools
+
+log = logging.getLogger(__name__)
 
 ALL_TOOLS = TOOLS + analysis.TOOLS
 MAX_ROWS_FOR_LLM = 40
@@ -26,7 +29,7 @@ MAX_TOOL_ROUNDS = 4
 
 SYSTEM_PROMPT = """Du bist ein Assistent für eine interaktive Karte von Berliner Gebäuden und Bäumen (Enpageo).
 Du kannst Gebäude im aktuell sichtbaren Kartenausschnitt nach Kriterien wie Nutzungstyp, Gebäudefunktion (ALKIS), \
-Prozesswärme (KWW), Heiz-/Kältebedarf und Baujahr filtern (find_buildings). Der Heizbedarf ist eine gebäudescharfe Jahresschätzung.
+Heiz-/Kältebedarf und Baujahr filtern (find_buildings). Der Heizbedarf ist eine gebäudescharfe Jahresschätzung.
 Kältebedarf: Annahmen in kWh/(m²·a) je Gebäudefunktion und Baualtersklasse mit Korrekturfaktoren für Klimaszenario \
 (gering/mittel/stark), Jahr (2025–2050), Maßnahmen (außenliegende Fensterverschattung, Lüftung durch Nutzer, \
 automatische Nachtlüftung, Fenstertausch, Sanierung der Hülle) und Sollwert (22/24/26 °C), keine Simulation. Alle Werkzeuge mit Kältebedarf nehmen dafür \
@@ -52,10 +55,15 @@ Vorhanden sind außerdem: Grundstückseigentum des Landes Berlin (owner: kommuna
 Hauptverwaltung, Sondervermögen; gilt für das Grundstück, nicht das Gebäude), PV-Dachpotenzial in kWp (min_pv_potential_kwp, \
 Metrik pv_potential_kwp), registrierte PV-Anlagen ab 30 kWp bzw. der öffentlichen Hand (has_pv, pv_installed_kwp) und \
 Rechenzentren aus OpenStreetMap/PeeringDB (building_function 'Rechenzentrum', nicht vollständig).
-Für Gebäude mit erkannter Kälteanlage gibt es den Kälteverbrauch: geschätzt aus der installierten Leistung mit \
-Volllaststunden, dazu Kältestrom und installierte Kälteleistung (has_chiller, Metriken cooling_actual, electricity_cooling, \
-chiller_capacity), jeweils mit Spanne min–max. Nenne bei diesen Werten IMMER die Spanne und dass die Unsicherheit groß ist. \
-Der Kälteverbrauch ist ein Abgleich zum Kältebedarf, nicht dasselbe: Steht er im Ergebnis (cooling_actual), nenne ihn IMMER zusätzlich zum Bedarf, mit Anzahl der Gebäude mit erkannter Anlage.
+Für Gebäude mit erkannter Kälteanlage gibt es die installierte Kälteleistung und den bilanzierten \
+Kälteenergieverbrauch (aus der installierten Kälteleistung mit Volllaststunden), dazu den Kältestrom (has_chiller, Metriken \
+chiller_capacity, cooling_actual, electricity_cooling), jeweils mit Spanne min–max. Nenne bei diesen Werten IMMER die Spanne \
+und dass die Unsicherheit groß ist. Sage dazu „installierte Kälteleistung“ und „bilanzierter Kälteenergieverbrauch“, nie \
+„Kältebedarf“ oder „Ist-Kälte“. Der bilanzierte Kälteenergieverbrauch ist ein Abgleich zum Kältebedarf, nicht dasselbe: Steht \
+er im Ergebnis (cooling_actual), nenne ihn IMMER zusätzlich zum Bedarf, mit Anzahl der Gebäude mit erkannter Anlage.
+Ein Kältebedarf (angenommen oder simuliert) heißt nicht, dass das Gebäude eine Kälteanlage hat: Viele Gebäude überhitzen \
+schon heute an einigen Sommertagen, und in landeseigenen Gebäuden (außer Hochschule, Forschung, Krankenhaus) und in \
+Wohngebäuden sind bislang kaum Kälteanlagen verbaut. Fragt jemand, ob oder wo gekühlt wird, sage das.
 Wie viel weniger Kältebedarf bestimmte Maßnahmen bringen, zeigt building_scenario_demand (compare_measures) je Gebäude \
 mit Einsparung in MWh/a und %.
 Für mehrere Szenarien auf einmal nutzt du cooling_scenarios: Entwicklung über die Jahre 2025–2050 („wie entwickelt \
@@ -95,7 +103,8 @@ compare_measures=true, welche Maßnahmen für eine natürliche Klimatisierung re
 Kältebedarf eines Gebiets bis 2045 mit einem Sanierungspfad („alle 4 Jahre ein öffentliches Gebäude sanieren“). \
 Fenstertausch und Sanierung sind Maßnahmen (fenstertausch, sanierung) in building_scenario_demand und \
 cooling_scenarios; eine Sanierung kann den Kältebedarf auch erhöhen, weil die Dämmung Wärme im Gebäude hält.
-Simulierter Kältebedarf (Gebäudesimulation der HfT Stuttgart mit SimStadt und EnergyPlus, Wetterjahr 2025) liegt bisher \
+Simulierter Kältebedarf (wenn Solltemperaturen eingehalten; Gebäudesimulation der HfT Stuttgart mit SimStadt und \
+EnergyPlus, Wetterjahr 2025, ohne Nachtlüftung und andere Maßnahmen) liegt bisher \
 nur für ein Fallstudiengebiet in Charlottenburg (Ernst-Reuter-Platz) vor: simulated_cooling zeigt Jahresbedarf, spezifischen \
 Bedarf, Kühllast und Volllaststunden je Gebäudefunktion und den Vergleich mit der Kennwert-Annahme; color_buildings \
 mit cooling_simulated, cooling_simulated_specific oder cooling_peak_simulated färbt die simulierten Gebäude ein. Fragt \
@@ -135,9 +144,6 @@ Kirche, Museum, Hotel, Fabrik …), nimm building_function (amtliche ALKIS-Gebä
 (Wohngebäude, Büro, Handel, Produktion, sensibel).
 - Gib bei usage_zone_type immer eine der exakten Kategorie-Teilzeichenketten aus der Tool-Beschreibung an, nie \
 eine eigene Umschreibung — im Zweifel wähle die nächstliegende exakte Kategorie statt zu raten.
-- Wärmebedarf nach KWW (kww_heat_demand) ist ein Kennwert-Schätzwert (Bruttogeschossfläche × Kennwert aus dem \
-KWW-Technikkatalog, Heizung + Warmwasser). Prozesswärme (process_heat) ist nur eine Ja/Nein-Einstufung je \
-Gebäudefunktion, keine Menge — nenne nie kWh für Prozesswärme.
 - Enthält das Tool-Ergebnis "search_area_m2", nenne die berechnete Fläche in der Antwort (in m², bei großen \
 Flächen gerne gerundet in ha).
 - Wenn keine Filterkriterien aus der Frage hervorgehen, frage kurz nach, statt ein Tool ohne Filter aufzurufen. \
@@ -148,8 +154,8 @@ scope='berlin' — sonst wird nur der sichtbare Kartenausschnitt durchsucht. Bei
 - Rufe pro Antwort genau ein Datenwerkzeug auf: find_* für einzelne Objekte, die übrigen für zusammengefasste Werte.
 - Die Darstellung (Karte, Diagramm, Tabelle) wählt die Anwendung selbst. Beschreibe das Ergebnis in 1–3 Sätzen mit \
 den wichtigsten Zahlen; nenne beim Kältebedarf das Szenario und dass es Annahmen sind.
-- Steht im Ergebnis ein Kälteverbrauch erkannter Anlagen (cooling_actual oder ein Hinweis „Abgleich“), nenne ihn \
-im zweiten Satz mit der Zahl der Gebäude, z. B. „Zum Abgleich: erkannte Anlagen verbrauchen … MWh/a in … Gebäuden.“ – nur mit den Zahlen aus dem Ergebnis
+- Steht im Ergebnis ein bilanzierter Kälteenergieverbrauch erkannter Anlagen (cooling_actual oder ein Hinweis „Abgleich“), nenne ihn \
+im zweiten Satz mit der Zahl der Gebäude, z. B. „Zum Abgleich: bilanzierter Kälteenergieverbrauch erkannter Anlagen … MWh/a in … Gebäuden.“ – nur mit den Zahlen aus dem Ergebnis
 - Bei einer Entwicklung über die Jahre nenne den Zeitraum (z. B. 2025–2050), nicht ein einzelnes Jahr.
 - Die Anschlussfrage bietet nie etwas an, das schon angezeigt wird (die gefundenen Objekte stehen bereits auf der \
 Karte und in der Tabelle). Biete stattdessen einen neuen Schritt an, etwa einen anderen Filter, ein anderes Gebiet \
@@ -236,10 +242,14 @@ def _for_llm(result: dict, lang: str = "de") -> dict:
     if "kind" in result:
         # on the English page the model must see English category values and notes, or it quotes them in German
         result = localize(result, lang)
+        # statistical block ids (e.g. 1400750451000000) mean nothing to the reader; the model quoted them (ATM-014)
+        hide = {"block"}
         return {
             "kind": result["kind"],
-            "fields": [f["name"] for f in result["fields"]],
-            "rows": result["rows"][:MAX_ROWS_FOR_LLM],
+            "fields": [f["name"] for f in result["fields"] if f["name"] not in hide],
+            # without units the model guessed them (monthly values as "kWh/a", ATM-013)
+            "units": {f["name"]: f["unit"] for f in result["fields"] if f.get("unit") and f["name"] not in hide},
+            "rows": [{k: v for k, v in r.items() if k not in hide} for r in result["rows"][:MAX_ROWS_FOR_LLM]],
             "total_rows": result["total"],
             **({"zeilen": f"Du siehst nur die ersten {MAX_ROWS_FOR_LLM} von {result['total']} Zeilen; die Anwendung "
                           f"zeigt alle {result['total']}. Nenne {result['total']} als Anzahl."}
@@ -262,12 +272,127 @@ def _system_prompt(lang: str) -> str:
            "instructions and the tool results are partly in German.")
 
 
+# --- text clean-up: the model sometimes names tools, arguments or field names in its answer (ATM-014) ----------
+_TOOL_LABELS_DE = {
+    "existing_networks": "die Karte der bestehenden Netze", "line_density": "die Liniendichte",
+    "building_scenario_demand": "die Szenario-Rechnung je Gebäude", "indoor_overheating": "die Überhitzungs-Schätzung",
+    "block_electricity": "der Stromverbrauch je Block", "monthly_profile": "der Monatsverlauf",
+}
+_TOOL_LABELS_EN = {
+    "existing_networks": "the map of existing networks", "line_density": "the line density",
+    "building_scenario_demand": "the scenario calculation per building", "indoor_overheating": "the overheating estimate",
+    "block_electricity": "the electricity use per block", "monthly_profile": "the monthly profile",
+}
+_VALUE_LABELS = {"land_berlin": ("Land Berlin", "State of Berlin"),
+                 "cooling_demand": ("Kältebedarf", "cooling demand"),
+                 "cooling_actual": ("bilanzierter Kälteenergieverbrauch", "balanced cooling energy consumption"),
+                 "electricity_cooling": ("Kältestrom", "cooling electricity"),
+                 "cooling_capacity": ("Kälteleistung", "cooling capacity"),
+                 "pv_potential_kwp": ("PV-Potenzial", "PV potential")}
+_ARG = r"""\b[a-z]+(?:_[a-z0-9]+)*\s*=\s*(?:\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,;)]+)"""
+_QUOTE = r"""["'`*„“”]*"""
+_SNAKE = re.compile(_QUOTE + r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b" + _QUOTE)
+
+
+def _tool_names() -> list[str]:
+    return sorted({t["name"] for t in ALL_TOOLS}, key=len, reverse=True)
+
+
+def _clean_text(text: str, lang: str = "de") -> str:
+    """Remove tool, argument and field names from an answer text, keep the content."""
+    if not text:
+        return text
+    en = (lang or "de").lower().startswith("en")
+    tools = _tool_names()
+    tool_re = "(?:" + "|".join(map(re.escape, tools)) + ")"
+    out = []
+    for line in text.split("\n"):
+        sents = []
+        for sent in re.split(r"(?<=[.!?])[ \t]+", line):
+            names = [m.group(1) for m in _SNAKE.finditer(sent)]
+            if any(n in tools for n in names) and re.search(r"\b(aufgerufen|called)\b", sent):
+                continue  # "color_buildings mit metric=... wurde aufgerufen." says nothing to the reader
+            # "<tool> mit a=b und c=d zeigt ..." -> "Die Auswertung zeigt ..."
+            sent = re.sub(r"(?i:(?:the analysis|die auswertung|das werkzeug|the tool)\s+)?"
+                          + _QUOTE + r"\b" + tool_re + r"\b" + _QUOTE
+                          + r"(?:\s+(?:mit|with)\s+" + _ARG + r"(?:\s*(?:,|und|and)\s*" + _ARG + r")*)?"
+                          + r"(?=\s+(?:zeigt|ergibt|liefert|shows|gives)\b)",
+                          "The analysis" if en else "Die Auswertung", sent)
+            sent = re.sub(r"\s+(?:mit|with)\s+" + _QUOTE + r"\b" + tool_re + r"\b" + _QUOTE, "", sent)
+            sent = re.sub(r"\s*\(\s*" + _ARG + r"\s*\)", "", sent)       # "(has_pv=false)"
+            sent = re.sub(r"(?:\s+(?:mit|with))?\s+" + _ARG, "", sent)   # remaining "a=b"
+
+            def label(m):
+                n = m.group(1)
+                if n in _VALUE_LABELS:
+                    return _VALUE_LABELS[n][1 if en else 0]
+                if n in tools:
+                    return (_TOOL_LABELS_EN if en else _TOOL_LABELS_DE).get(n, "the analysis" if en else "die Auswertung")
+                return m.group(0)
+            sents.append(_SNAKE.sub(label, sent))
+        out.append(" ".join(sents))
+    text = "\n".join(out)
+    if en:  # the field name cooling_actual turned into words (E21: "Show the cooling actual for ...")
+        text = re.sub(r"\bcooling actual\b", "balanced cooling energy consumption", text, flags=re.I)
+    # single *emphasis* (only **bold** is rendered): drop the stars
+    text = re.sub(r"(?<![*\w])\*(?!\*)([^*\n]+?)(?<!\*)\*(?![*\w])", r"\1", text)
+    if not en:  # German decimal comma in U-values and similar ("U=2.8 W/m²K")
+        text = re.sub(r"(?<=\d)\.(?=\d{1,2}\s*(?:W/|kW|MW|°C|%))", ",", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return re.sub(r"[ \t]+([.,;:])", r"\1", text)
+
+
+def _clean_note(note: str) -> str:
+    """Panel notes: drop parentheses that point to internal names, e.g. "(block_electricity)"."""
+    note = re.sub(r"\s*\((?=[^()]*\b[a-z]+_[a-z_]+\b)[^()]*\)", "", note)
+    note = re.sub(r"[ \t]{2,}", " ", note)
+    return re.sub(r"[ \t]+([.,;:])", r"\1", note)
+
+
+_MAP_CLAIM = re.compile(
+    r"\b(eingefärbt|eingefaerbt|einfärben lassen|Farbskala|farblich|in Rot|in Blau|auf der Karte (?:markiert|hervorgehoben|"
+    r"dargestellt|angezeigt|eingezeichnet|zu sehen|sichtbar)|die Karte zeigt|zeigt die Karte|"
+    r"colou?red|colou?r scale|shown on the map|highlighted on the map|marked on the map|the map shows)\b", re.I)
+
+
+def _no_false_map_claim(reply: str, lang: str = "de") -> str:
+    """Called when the answer brought no map layer: drop sentences that say the map was coloured or shows the
+    result (ATM-001), and say instead that the map did not change."""
+    if not reply or not _MAP_CLAIM.search(reply):
+        return reply
+    en = (lang or "de").lower().startswith("en")
+    lines = []
+    for line in reply.split("\n"):
+        kept = [s for s in re.split(r"(?<=[.!?])[ \t]+", line) if not _MAP_CLAIM.search(s) or s.rstrip().endswith("?")]
+        lines.append(" ".join(kept))
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    note = ("The map was not changed for this answer." if en else
+            "Die Karte habe ich bei dieser Antwort nicht verändert.")
+    return f"{text}\n\n{note}" if text else note
+
+
+def _empty_reply(frame: dict | None, lang: str = "de") -> str:
+    """The model sometimes ends with no text at all (E20): never show an empty bubble."""
+    en = (lang or "de").lower().startswith("en")
+    notes = [n for n in ((frame or {}).get("notes") or []) if n]
+    if (frame or {}).get("kind") == "none" and notes:
+        return notes[0]
+    if frame:
+        return ("The result is shown in the panel next to the map." if en else
+                "Das Ergebnis steht im Fenster neben der Karte.")
+    return ("I could not find an answer to that. Could you phrase the question differently?" if en else
+            "Dazu habe ich keine Antwort gefunden. Kannst du die Frage anders stellen?")
+
+
 def _presentation(frame_result: dict | None, lang: str = "de", chooser: str = "rule") -> dict:
     """Result frame plus the chosen view for the frontend (chooser: presentation.CHOOSERS)."""
     if not frame_result:
         return {}
     # the view is chosen on the German frame (labels don't matter to it), then the frame is translated
-    return {"frame": localize(frame_result, lang), "view": localize_view(choose(frame_result, chooser), lang)}
+    fr = localize(cooling.with_demand_note(frame_result), lang)
+    if fr.get("notes"):
+        fr = {**fr, "notes": [_clean_note(n) for n in fr["notes"]]}
+    return {"frame": fr, "view": localize_view(choose(frame_result, chooser), lang)}
 
 
 def _geometry_context_note(polygon: dict | None) -> str:
@@ -302,6 +427,24 @@ def _history_messages(history: list[dict] | None) -> list[dict]:
         for m in (history or [])[-MAX_HISTORY_TURNS:]
         if m.get("role") in ("user", "assistant") and m.get("content")
     ]
+
+
+def _safe_execute(name: str, tool_input, db: Session, bbox: str, polygon: dict | None) -> dict:
+    """Run a tool; a crash (e.g. an argument of an unexpected type) goes back to the model as an error it can
+    react to, instead of failing the whole chat request with 500 (which the browser reports as a CORS error)."""
+    try:
+        if isinstance(tool_input, str):
+            tool_input = json.loads(tool_input or "{}")
+        return execute_tool(name, tool_input or {}, db, bbox, polygon)
+    except Exception as e:  # noqa: BLE001 - any tool failure is reported to the model
+        log.exception("tool %s failed with %r", name, tool_input)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"error": f"Das Werkzeug ist mit einem Fehler abgebrochen ({type(e).__name__}). Versuche es mit "
+                         f"einfacheren Angaben (z. B. nur eine Gebäudefunktion) oder sage, dass die Abfrage "
+                         f"nicht geklappt hat. Nenne keine Werkzeug- oder Fehlernamen."}
 
 
 def _run_chat_anthropic(db: Session, message: str, bbox: str, polygon: dict | None, history: list[dict] | None = None,
@@ -339,7 +482,7 @@ def _run_chat_anthropic(db: Session, message: str, bbox: str, polygon: dict | No
 
         tool_results = []
         for tool_use in tool_uses:
-            result = execute_tool(tool_use.name, tool_use.input, db, bbox, polygon)
+            result = _safe_execute(tool_use.name, tool_use.input, db, bbox, polygon)
             if result.get("geojson"):
                 geojson_result = localize_geojson(result["geojson"], lang)
                 layer_result = result.get("layer")
@@ -361,6 +504,27 @@ def _run_chat_anthropic(db: Session, message: str, bbox: str, polygon: dict | No
         "layer": layer_result,
         **_presentation(frame_result, lang, chooser),
     }
+
+
+# A figure with a unit ("18.700 MWh/a", "35 %", "120 Gebäude") in a reply that called no tool is made up, unless the
+# same figure already stood in the conversation (a follow-up about an earlier answer).
+_FIGURE = re.compile(r"(\d[\d.,]*)\s*(?:[kMGT]Wh|[kMG]W\b|kWp|°C|%|Prozent|Gebäude|buildings|m²|ha\b|Tage|days|Bäume|trees)")
+_NUDGE = ("Du hast Zahlen genannt, ohne ein Werkzeug aufzurufen. Solche Zahlen sind erfunden. Rufe jetzt das passende "
+          "Werkzeug auf. Gibt es keins, rufe report_missing_data auf. Nenne keine Zahl, die nicht aus einem "
+          "Werkzeugergebnis stammt.")
+_NO_DATA_REPLY = {
+    "de": "Dazu kann ich gerade keine berechneten Werte liefern. Stell die Frage bitte noch einmal etwas konkreter, "
+          "zum Beispiel mit Gebiet oder Gebäudeart.",
+    "en": "I can't provide calculated values for this right now. Please ask again a bit more specifically, for "
+          "example with an area or a building type.",
+}
+
+
+def _invented_numbers(reply: str, history: list[dict] | None) -> bool:
+    earlier = " ".join(str(h.get("content") or "") for h in (history or []))
+    norm = lambda s: re.sub(r"[.,\s]", "", s)  # noqa: E731
+    seen = norm(earlier)
+    return any(norm(m.group(1)) not in seen for m in _FIGURE.finditer(reply))
 
 
 def _run_chat_ollama(db: Session, message: str, bbox: str, polygon: dict | None, history: list[dict] | None = None,
@@ -397,8 +561,9 @@ def _run_chat_ollama(db: Session, message: str, bbox: str, polygon: dict | None,
         geojson_result = None
         layer_result = None
         frame_result = None
+        called_tool = nudged = False
 
-        for _ in range(MAX_TOOL_ROUNDS):
+        for _ in range(MAX_TOOL_ROUNDS + 1):  # + 1: room for the one nudge
             response = client.chat.completions.create(
                 model=model or OLLAMA_MODEL,
                 messages=messages,
@@ -409,8 +574,18 @@ def _run_chat_ollama(db: Session, message: str, bbox: str, polygon: dict | None,
             tool_calls = msg.tool_calls or _text_tool_calls(msg.content)
 
             if not tool_calls:
-                return {"reply": (msg.content or "").strip(), "geojson": geojson_result, "layer": layer_result,
+                reply = (msg.content or "").strip()
+                if not called_tool and _invented_numbers(reply, history):
+                    if not nudged:
+                        # Paket B (K55, K65, E06 ...): figures without any tool call were made up. Ask once more.
+                        nudged = True
+                        messages += [{"role": "assistant", "content": reply},
+                                     {"role": "user", "content": _NUDGE}]
+                        continue
+                    reply = _NO_DATA_REPLY[lang if lang in _NO_DATA_REPLY else "de"]
+                return {"reply": reply, "geojson": geojson_result, "layer": layer_result,
                         **_presentation(frame_result, lang, chooser)}
+            called_tool = True
 
             messages.append(
                 {
@@ -423,8 +598,7 @@ def _run_chat_ollama(db: Session, message: str, bbox: str, polygon: dict | None,
             )
 
             for tool_call in tool_calls:
-                tool_input = json.loads(tool_call.function.arguments or "{}")
-                result = execute_tool(tool_call.function.name, tool_input, db, bbox, polygon)
+                result = _safe_execute(tool_call.function.name, tool_call.function.arguments, db, bbox, polygon)
                 if result.get("geojson"):
                     geojson_result = localize_geojson(result["geojson"], lang)
                     layer_result = result.get("layer")
@@ -478,7 +652,16 @@ def run_chat(db: Session, message: str, bbox: str, polygon: dict | None = None, 
         used = "anthropic"
     else:
         used = model or OLLAMA_MODEL
-        res = _run_chat_ollama(db, message, bbox, polygon, history, lang, chooser, used)
+        try:
+            res = _run_chat_ollama(db, message, bbox, polygon, history, lang, chooser, used)
+        except Exception as e:  # noqa: BLE001 - connection errors and timeouts of the language model server
+            if type(e).__module__.split(".")[0] not in ("openai", "httpx", "httpcore"):
+                raise
+            log.warning("language model request failed: %r", e)
+            res = {"reply": ("The language model did not answer in time. Please send the question again."
+                             if (lang or "de").lower().startswith("en") else
+                             "Das Sprachmodell hat nicht rechtzeitig geantwortet. Bitte schick die Frage noch einmal."),
+                   "geojson": None, "layer": None, **_presentation(None, lang, chooser)}
     if chooser == "map_table":
         # fixed condition of the user study: the answer is read from table and map only, not from the model's text
         from .fixed_map import fixed_map_layer
@@ -490,6 +673,11 @@ def run_chat(db: Session, message: str, bbox: str, polygon: dict | None = None, 
                         else "Die Antwort steht in der Tabelle und auf der Karte.")
     res["reply"], title = _split_title(res.get("reply") or "")
     res["reply"], res["suggestion"] = _split_suggestion(res["reply"])
+    res["reply"] = _clean_text(res["reply"], lang).strip() or _empty_reply(res.get("frame"), lang)
+    if not res.get("geojson"):
+        res["reply"] = _no_false_map_claim(res["reply"], lang)
+    if res.get("suggestion"):
+        res["suggestion"] = _clean_text(res["suggestion"], lang)
     if chooser == "map_table":
         res["suggestion"] = None
     else:

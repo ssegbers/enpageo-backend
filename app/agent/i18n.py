@@ -16,6 +16,38 @@ def _num_en(s: str) -> str:
 EXACT = {
     # simulated cooling demand (HfT Stuttgart, SimStadt + EnergyPlus)
     "Kältebedarf simuliert": "Simulated cooling demand",
+    "simulierter Kältebedarf (wenn Solltemperaturen eingehalten)":
+        "Simulated cooling demand (if set-point temperatures are kept)",
+    "spez. simulierter Kältebedarf (wenn Solltemperaturen eingehalten)":
+        "Simulated specific cooling demand (if set-point temperatures are kept)",
+    "simulierter Kältebedarf (wenn Solltemperaturen eingehalten), HfT Stuttgart (SimStadt + EnergyPlus)":
+        "Simulated cooling demand (if set-point temperatures are kept), HfT Stuttgart (SimStadt + EnergyPlus)",
+    "bilanzierter Kälteenergieverbrauch (erkannte Anlagen)": "Balanced cooling energy consumption (detected units)",
+    "bilanzierter Kälteenergieverbrauch min": "Balanced cooling energy consumption min",
+    "bilanzierter Kälteenergieverbrauch max": "Balanced cooling energy consumption max",
+    "bilanzierter Kälteenergieverbrauch erkannter Anlagen (Abgleich)":
+        "Balanced cooling energy consumption of detected units (cross-check)",
+    "installierte Kälteleistung (erkannte Anlagen)": "Installed cooling capacity (detected units)",
+    "installierte Kälteleistung erkannter Anlagen (Abgleich)": "Installed cooling capacity of detected units (cross-check)",
+    "Kältestrom erkannter Anlagen (Abgleich)": "Cooling electricity of detected units (cross-check)",
+    "Kältestrom erkannter Anlagen im Verhältnis zum Bedarfsfall": "Cooling electricity of detected units relative to the demand case",
+    "elektrische Leistung erkannter Anlagen (Abgleich)": "Electric power of detected units (cross-check)",
+    "Elektrische Leistung = benötigte Kälteleistung / Leistungszahl: Leistungsaufnahme bei Volllast (Auslegung), kein Durchschnitt über das Jahr.":
+        "Electric power = required cooling capacity / efficiency (EER): power draw at full load (design value), "
+        "not an annual average.",
+    "Bilanzierter Kälteenergieverbrauch und Kältestrom aus erkannten Kälteanlagen (Schätzung)":
+        "Balanced cooling energy consumption and cooling electricity from detected units (estimate)",
+    "Bilanzierter Kälteenergieverbrauch = Schätzung aus der installierten Kälteleistung erkannter Kälteanlagen "
+    "(Luftbild) mit Volllaststunden, nur für Gebäude mit erkannter Anlage; Abgleich zum Kältebedarf, große Unsicherheit.":
+        "Balanced cooling energy consumption = estimate from the installed cooling capacity of detected units (aerial "
+        "imagery) with full-load hours, only for buildings with a detected unit; cross-check of the demand, large uncertainty.",
+    "Auch wenn für ein Gebäude ein Kältebedarf berechnet oder simuliert ist, heißt das nicht, dass dort "
+    "Kälteanlagen vorhanden sind. Viele Gebäude haben schon heute an einigen Sommertagen ein "
+    "Überhitzungsproblem. In landeseigenen Gebäuden (außer Hochschule, Forschung und Krankenhaus) und in "
+    "Wohngebäuden werden bislang generell keine oder kaum Kälteanlagen verbaut.":
+        "A cooling demand calculated or simulated for a building does not mean that it has cooling units. Many "
+        "buildings already overheat on some summer days. State-owned buildings (except universities, research and "
+        "hospitals) and residential buildings have so far generally had no or hardly any cooling units installed.",
     "spez. Kältebedarf simuliert": "Simulated specific cooling demand",
     "Kühllast simuliert": "Simulated peak cooling load",
     "Volllaststunden": "Full-load hours",
@@ -203,11 +235,11 @@ EXACT = {
     "Ist-Kälte und Kältestrom aus erkannten Kälteanlagen (Schätzung)": "Actual cooling and cooling electricity from detected units (estimate)",
     "große Unsicherheit, Spanne min–max angeben": "large uncertainty, state the min–max range",
     "Potenzielle Netzstruktur: Detailnetz Berlin (Straßenabschnitte) mit Anschlussleitung je beheiztem Gebäude": "Potential network structure: Berlin street network (Detailnetz) with a connection line per heated building",
-    "Ist-Kälteverbrauch und Kältestrom sind grobe Schätzungen aus den im Luftbild erkannten Kälteanlagen "
+    "Bilanzierter Kälteenergieverbrauch und Kältestrom sind grobe Schätzungen aus den im Luftbild erkannten Kälteanlagen "
     "(Kälteleistung je Anlage aus der KIT-Liste mit Spanne, Überdimensionierung, Volllaststunden je Gebäudefunktion, Leistungszahl je "
     "Anlagentyp). Die Unsicherheit ist groß, deshalb immer die Spanne min–max mit angeben. Anlagen versorgen oft "
     "Nachbargebäude mit; die Zuordnung ist noch nicht validiert.":
-        "Actual cooling and cooling electricity are rough estimates from cooling units detected in aerial images "
+        "Balanced cooling energy consumption and cooling electricity are rough estimates from cooling units detected in aerial images "
         "(capacity per unit from the KIT list with range, oversizing, full-load hours per building function, efficiency per unit type). "
         "Uncertainty is large, so always state the min–max range. Units often also supply neighbouring buildings; "
         "the assignment is not validated yet.",
@@ -421,8 +453,10 @@ PATTERNS = [
      lambda m: f"Development {m.group(1)}–{m.group(2)}; otherwise {_scenario_en(m.group(3))}. Assumptions, not a simulation."),
     (re.compile(r"^Sonst wie (.+)\. Annahmen, keine Simulation\.$"),
      lambda m: f"Otherwise {_scenario_en(m.group(1))}. Assumptions, not a simulation."),
-    (re.compile(r"^Abgleich: Kälteverbrauch erkannter Anlagen heute ([\d.]+) MWh/a an (\d+) Gebäuden\.$"),
-     lambda m: f"Cross-check: consumption of detected chillers today {m.group(1).replace('.', ',')} MWh/a in {m.group(2)} buildings."),
+    (re.compile(r"^Abgleich: Kältestrom erkannter Anlagen heute ([\d.]+) MWh/a an (\d+) Gebäuden\.$"),
+     lambda m: f"Cross-check: cooling electricity of detected units today {m.group(1).replace('.', ',')} MWh/a in {m.group(2)} buildings."),
+    (re.compile(r"^Abgleich: bilanzierter Kälteenergieverbrauch erkannter Anlagen heute ([\d.]+) MWh/a an (\d+) Gebäuden\.$"),
+     lambda m: f"Cross-check: balanced cooling energy consumption of detected units today {m.group(1).replace('.', ',')} MWh/a in {m.group(2)} buildings."),
     (re.compile(r"^(\d+) Gebäude eingefärbt( \(Obergrenze erreicht\))?; Median (.+), 10 %: (.+), 90 %: (.+)$"),
      lambda m: f"{m.group(1)} buildings coloured{' (limit reached)' if m.group(2) else ''}; median {m.group(3)}, "
                f"10 %: {m.group(4)}, 90 %: {m.group(5)}"),
@@ -437,9 +471,9 @@ PATTERNS = [
      lambda m: f"Unsupported input ignored: {m.group(1)}; the search used the drawn area or the visible map view."),
     (re.compile(r"^(\d+) von (\d+) Anlagen eingefärbt( \(größte nach Leistung\))?\.$"),
      lambda m: f"{m.group(1)} of {m.group(2)} units coloured{' (largest by capacity)' if m.group(3) else ''}."),
-    (re.compile(r"^Simulierter Kältebedarf: (.+), SimStadt \+ EnergyPlus, Wetterjahr (.+); bisher nur für das Gebiet (.+) "
+    (re.compile(r"^Simulierter Kältebedarf \(wenn Solltemperaturen eingehalten\): (.+), SimStadt \+ EnergyPlus, Wetterjahr (.+); bisher nur für das Gebiet (.+) "
                 r"\((\d+) Gebäude\)\.$"),
-     lambda m: f"Simulated cooling demand: {m.group(1)}, SimStadt + EnergyPlus, weather year {m.group(2)}; so far only "
+     lambda m: f"Simulated cooling demand (if set-point temperatures are kept): {m.group(1)}, SimStadt + EnergyPlus, weather year {m.group(2)}; so far only "
                f"for the area {m.group(3)} ({m.group(4)} buildings)."),
     (re.compile(r"^Gesamt (\d+) Gebäude: simuliert ([\d.,]+) MWh/a \(([\d.,]+) kWh/\(m²·a\) bezogen auf die beheizte "
                 r"Fläche\), Kühllast ([\d.,]+) kW, ([\d.,]+) Volllaststunden; Kennwert-Annahme für dieselben Gebäude "
@@ -471,6 +505,22 @@ PATTERNS = [
                                 else " Heat from EnergyMap values (heating + hot water).")),
     (re.compile(r"^Fehlt noch: (.+)\.$"), lambda m: _missing(m.group(1))),
     (re.compile(r"^Gebäudedaten für (.+)$"), lambda m: f"Building data for {m.group(1)}"),
+    # indoor overheating (analysis.indoor_overheating), German on the English page before
+    (re.compile(r"^Überhitzung innen: Tage, an denen die Raumtemperatur \(operativ\) ohne Kühlung über (\d+) °C steigt, "
+                r"und Stunden über 26 °C\. Klima: (.+), (\d{4})\.$"),
+     lambda m: f"Indoor overheating: days on which the room temperature (operative) rises above {m.group(1)} °C "
+               f"without cooling, and hours above 26 °C. Climate: {_scenario_en(m.group(2))}, {m.group(3)}."),
+    (re.compile(r"^Platzhalter: Referenzläufe aus citygml2msl \(Wohnen, Büro, Krankenhaus; Wetter 2023\) pauschal "
+                r"verschoben um Klima, Maßnahmen, Baualter und Wärmebelastung am Standort; die SimStadt-Simulationen "
+                r"ersetzen das\. Gewerbe, Lager, Schwimmbäder, Kühlhäuser und Rechenzentren sind nicht enthalten\.$"),
+     lambda m: "Placeholder: reference runs from citygml2msl (residential, office, hospital; weather 2023) shifted "
+               "across the board for climate, measures, age class and local heat stress; the SimStadt simulations "
+               "will replace this. Commercial, storage, swimming pools, cold stores and data centres are not included."),
+    (re.compile(r"^Maßnahmen: (.+)\. (\d+) von (\d+) Gebäuden liegen über (\d+) Tagen: dort wäre eine Kühlung "
+                r"\(Klimaanlage\) unvermeidlich\.$"),
+     lambda m: f"Measures: {_measures_en(m.group(1)) if m.group(1) != 'keine' else 'none'}. {m.group(2)} of "
+               f"{m.group(3)} buildings are above {m.group(4)} days: there, cooling (air conditioning) would be "
+               "unavoidable."),
 ]
 
 

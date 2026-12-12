@@ -180,7 +180,7 @@ SOURCES: dict[str, dict] = {
         "estimated": False,
     },
     "chiller_estimate": {
-        "label": "Ist-Kälte und Kältestrom aus erkannten Kälteanlagen (Schätzung)",
+        "label": "Bilanzierter Kälteenergieverbrauch und Kältestrom aus erkannten Kälteanlagen (Schätzung)",
         "tables": ["core_bldg.chiller_assignment", "core_bldg.cooling_estimate_building",
                    "core_bldg.chiller_type_param", "core_bldg.cooling_usage_group"],
         "status": "2026-11-17, Anlagenliste KIT (Mask R-CNN 2026) mit Kälteleistungen",
@@ -298,7 +298,7 @@ SOURCES: dict[str, dict] = {
         "estimated": False,
     },
     "simstadt_hft": {
-        "label": "Kältebedarf simuliert, HfT Stuttgart (SimStadt + EnergyPlus)",
+        "label": "simulierter Kältebedarf (wenn Solltemperaturen eingehalten), HfT Stuttgart (SimStadt + EnergyPlus)",
         "tables": ["core_bldg.simulation_run", "core_bldg.cooling_simulated_building", "core_bldg.v_cooling_simulated"],
         "status": "2026-12-08 geladen, Wetterjahr HOSTRADA-2025, ein Fallstudiengebiet",
         "method": "dynamische Gebäudesimulation je LoD2-Gebäude (SimStadt-Workflow mit EnergyPlus); Zuordnung zu den "

@@ -16,10 +16,11 @@ from pydantic import BaseModel
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from .agent.chat import allowed_models, run_chat
+from .agent.chat import _clean_note, allowed_models, run_chat
 from .agent.i18n import localize, localize_geojson, localize_view
 from .agent.presentation import CHOOSERS, choose
-from .agent.tools import PROCESS_HEAT_EXPR, execute_tool
+from .agent import cooling
+from .agent.tools import execute_tool
 from .database import get_db
 from .models import Location
 from .schemas import LocationOut
@@ -264,48 +265,22 @@ def list_buildings(
 
 @app.get("/api/building/{uuid}/kww")
 def building_kww(uuid: str, db: Session = Depends(get_db)):
-    """ALKIS building function, heat demand after the KWW catalogue (all scenarios) and process-heat relevance
-    for the info panel. Values come from core_bldg.kww_heat_demand_building (tools/kww/kww_waermebedarf.py)."""
-    rows = db.execute(
+    """ALKIS building function and the extras (ownership, PV, data centre, chillers, monument, connection) for the
+    info panel. The path keeps its old name; KWW heat demand and process heat are no longer shown (12.12.2026)."""
+    r0 = db.execute(
         text(
-            f"""
-            SELECT b.gfk, kg.gfk_name, kg.mapping_quality, t.label AS kww_label,
-                   kh.scenario, kh.bgf_m2, kh.storeys, kh.storeys_source, kh.age_class,
-                   kh.kwh_per_m2_bgf_a, kh.heat_dhw_kwh_a,
-                   {PROCESS_HEAT_EXPR} AS process_heat, kph.data_collection, kph.precondition
+            """
+            SELECT b.gfk, kg.gfk_name
             FROM emc.building b
             LEFT JOIN core_bldg.kww_gfk_mapping kg ON kg.gfk = b.gfk
-            LEFT JOIN core_bldg.kww_process_heat kph ON kph.function_label = kg.process_heat_function
-            LEFT JOIN core_bldg.kww_heat_demand_building kh ON kh.uuid = b.uuid
-            LEFT JOIN core_bldg.kww_bldg_type t ON t.kww_type = kh.kww_type
             WHERE b.uuid = :uuid
             """
         ),
         {"uuid": uuid},
-    ).all()
-    if not rows:
+    ).first()
+    if not r0:
         raise HTTPException(status_code=404, detail="building not found")
-    r0 = rows[0]
-    num = lambda v: float(v) if v is not None else None  # noqa: E731
-    by_scenario = {r.scenario: r for r in rows if r.scenario}
-    base = by_scenario.get("2025")
-    return {
-        "uuid": uuid,
-        "gfk": r0.gfk,
-        "building_function": r0.gfk_name,
-        "kww_type": base.kww_label if base else None,
-        "mapping_quality": r0.mapping_quality,
-        "bgf_m2": num(base.bgf_m2) if base else None,
-        "storeys": base.storeys if base else None,
-        "storeys_source": base.storeys_source if base else None,
-        "age_class": base.age_class if base else None,
-        "kwh_per_m2_bgf_a": num(base.kwh_per_m2_bgf_a) if base else None,
-        "heat_demand": {s: num(r.heat_dhw_kwh_a) for s, r in by_scenario.items()},
-        "process_heat": r0.process_heat,
-        "process_heat_data_collection": r0.data_collection,
-        "process_heat_precondition": r0.precondition,
-        **_building_extras(db, uuid),
-    }
+    return {"uuid": uuid, "gfk": r0.gfk, "building_function": r0.gfk_name, **_building_extras(db, uuid)}
 
 
 def _building_extras(db: Session, uuid: str) -> dict:
@@ -321,7 +296,7 @@ def _building_extras(db: Session, uuid: str) -> dict:
                    ce.capacity_kw_min, ce.capacity_kw_mean, ce.capacity_kw_max,
                    ce.cooling_kwh_min, ce.cooling_kwh_mean, ce.cooling_kwh_max,
                    ce.electricity_kwh_min, ce.electricity_kwh_mean, ce.electricity_kwh_max,
-                   ce.vlh_min, ce.vlh_mean, ce.vlh_max, ce.capacity_w_per_m2_bgf, ce.check_flags,
+                   ce.vlh_min, ce.vlh_mean, ce.vlh_max, ce.check_flags,
                    nc.length_m AS connection_length_m, nc.street_name AS connection_street,
                    bm.types AS monument_types, bm.obj_nrs AS monument_nrs, bm.links AS monument_links,
                    (SELECT count(*) FROM core_bldg.chiller_assignment a
@@ -348,7 +323,6 @@ def _building_extras(db: Session, uuid: str) -> dict:
         "cooling_actual_kwh": band(r.cooling_kwh_min, r.cooling_kwh_mean, r.cooling_kwh_max),
         "electricity_cooling_kwh": band(r.electricity_kwh_min, r.electricity_kwh_mean, r.electricity_kwh_max),
         "full_load_hours": band(r.vlh_min, r.vlh_mean, r.vlh_max),
-        "chiller_w_per_m2_bgf": num(r.capacity_w_per_m2_bgf),
         "chiller_check": r.check_flags or None,
         "chiller_units_supplying_elsewhere": r.units_supplying_elsewhere,
         "connection_length_m": num(r.connection_length_m),
@@ -953,8 +927,11 @@ def answer(req: AnswerRequest, db: Session = Depends(get_db)):
         extra = fixed_map_layer(db, fr)
         if extra:
             layer, geojson = extra
+    fr_out = localize(cooling.with_demand_note(fr), req.lang)
+    if fr_out.get("notes"):  # no internal names in the panel notes, as in the chat
+        fr_out = {**fr_out, "notes": [_clean_note(n) for n in fr_out["notes"]]}
     return {
-        "frame": localize(fr, req.lang),
+        "frame": fr_out,
         "view": localize_view(choose(fr, req.chooser), req.lang),
         "geojson": localize_geojson(geojson, req.lang),
         "layer": layer,

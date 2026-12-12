@@ -174,24 +174,33 @@ def resolve_building_function(db: Session, value: str) -> list[int]:
     return [g for g, n in names if key in _fold_umlauts(n).lower()]
 
 
-def building_function_condition(db: Session, value: str, params: dict) -> str | None:
-    # ALKIS has no function code for data centres; they come from OSM/PeeringDB (core_bldg.data_center_building)
-    if "rechenzent" in _fold_umlauts(value).lower() or "data cent" in value.lower():
-        return DC_IN  # small id list first, so the planner does not scan all buildings
-    codes = resolve_building_function(db, value)
-    if not codes:
+def building_function_condition(db: Session, value, params: dict) -> str | None:
+    # the model sometimes sends several functions as a list (e.g. ["Schule", "Verwaltung"]): OR them
+    values = [str(v) for v in value if v] if isinstance(value, (list, tuple)) else [str(value)]
+    codes: list[int] = []
+    dc = False
+    for v in values:
+        # ALKIS has no function code for data centres; they come from OSM/PeeringDB (core_bldg.data_center_building)
+        if "rechenzent" in _fold_umlauts(v).lower() or "data cent" in v.lower():
+            dc = True
+        else:
+            codes.extend(c for c in resolve_building_function(db, v) if c not in codes)
+    cond = []
+    if dc:
+        cond.append(DC_IN)  # small id list first, so the planner does not scan all buildings
+    if codes:
+        params["bf_codes"] = codes
+        cond.append("b.gfk = ANY(:bf_codes)")
+    if not cond:
         return None
-    params["bf_codes"] = codes
-    return "b.gfk = ANY(:bf_codes)"
+    return cond[0] if len(cond) == 1 else "(" + " OR ".join(cond) + ")"
 
 
-# KWW-Technikkatalog (core_bldg.kww_*): Endenergie Heizung + Warmwasser je BGF and process-heat relevance (Tab 56),
-# plus the free Berlin extras from tools/geodaten_berlin (ownership of the plot, PV potential/stock, data centres).
-KWW_SCENARIO = "2025"
-KWW_JOINS = f"""
+# ALKIS function names (kept in core_bldg.kww_gfk_mapping, the ALKIS catalogue only) plus the free Berlin extras
+# from tools/geodaten_berlin (ownership of the plot, PV potential/stock, data centres). KWW heat demand, KWW
+# benchmarks and process heat are no longer used (Steffi, 12.12.2026: confusing next to the other values).
+EXTRA_JOINS = """
         LEFT JOIN core_bldg.kww_gfk_mapping kg ON kg.gfk = b.gfk
-        LEFT JOIN core_bldg.kww_process_heat kph ON kph.function_label = kg.process_heat_function
-        LEFT JOIN core_bldg.kww_heat_demand_building kh ON kh.uuid = b.uuid AND kh.scenario = '{KWW_SCENARIO}'
         LEFT JOIN core_bldg.building_ownership own ON own.uuid = b.uuid
         LEFT JOIN core_bldg.building_monument bm ON bm.uuid = b.uuid
         LEFT JOIN core_bldg.pv_potential_building pvp ON pvp.uuid = b.uuid
@@ -202,9 +211,9 @@ KWW_JOINS = f"""
         LEFT JOIN core_bldg.envelope_building env ON env.uuid = b.uuid
         LEFT JOIN core_bldg.building_climate bcl ON bcl.uuid = b.uuid"""
 
-# Actual cooling from detected chillers (tools/kaelte/kaelte_ist_schaetzung.py): rough, with a min-max band
+# Balanced cooling energy consumption from detected chillers (tools/kaelte/kaelte_ist_schaetzung.py): rough, min-max band
 COOLING_ACTUAL_NOTE = (
-    "Ist-Kälteverbrauch und Kältestrom sind grobe Schätzungen aus den im Luftbild erkannten Kälteanlagen "
+    "Bilanzierter Kälteenergieverbrauch und Kältestrom sind grobe Schätzungen aus den im Luftbild erkannten Kälteanlagen "
     "(Kälteleistung je Anlage aus der KIT-Liste mit Spanne, Überdimensionierung, Volllaststunden je Gebäudefunktion, Leistungszahl je "
     "Anlagentyp). Die Unsicherheit ist groß, deshalb immer die Spanne min–max mit angeben. Anlagen versorgen oft "
     "Nachbargebäude mit; die Zuordnung ist noch nicht validiert.")
@@ -214,8 +223,8 @@ CHILLER_CAPACITY_NOTE = ("Kälteleistung je Anlage: Schätzung des KIT aus dem L
 
 
 def _chillers_on_building_note(db: Session, uuids: list, label: str) -> str | None:
-    """'Auf dem Dach von Leinestraße 8 wurden 2 luftgekühlte Kälteanlagen erkannt; zusammen ... kW; geschätzter
-    Kälteverbrauch ... MWh/a' -- from the building estimate (core_bldg.cooling_estimate_building)."""
+    """'Auf dem Dach von Leinestraße 8 wurden 2 luftgekühlte Kälteanlagen erkannt; zusammen ... kW; bilanzierter
+    Kälteenergieverbrauch ... MWh/a' -- from the building estimate (core_bldg.cooling_estimate_building)."""
     r = db.execute(text("""
         SELECT sum(n_units) AS n, string_agg(DISTINCT unit_classes, ',') AS cls,
                sum(capacity_kw_min) AS cmin, sum(capacity_kw_mean) AS cmean, sum(capacity_kw_max) AS cmax,
@@ -239,7 +248,7 @@ def _chillers_on_building_note(db: Session, uuids: list, label: str) -> str | No
     text_ = (f"Auf dem Dach von {label} {'wurde' if n == 1 else 'wurden'} {what} erkannt. Zusammen geschätzt "
              f"{de(r.cmean)} kW Kälteleistung (Spanne {de(r.cmin)}–{de(r.cmax)} kW)")
     if r.kmean:
-        text_ += (f"; geschätzter Kälteverbrauch {de(float(r.kmean) / 1000)} MWh/a "
+        text_ += (f"; bilanzierter Kälteenergieverbrauch {de(float(r.kmean) / 1000)} MWh/a "
                   f"(Spanne {de(float(r.kmin) / 1000)}–{de(float(r.kmax) / 1000)} MWh/a)")
     return text_ + "."
 
@@ -323,17 +332,6 @@ def extra_conditions(params: dict, owner: str | None = None, new_building: bool 
 def extra_sources(owner=None, has_pv=None, min_pv_potential_kwp=None, data_center=None, **_) -> list[str]:
     return ((["state_property"] if owner else []) + (["pv_installed"] if has_pv is not None else [])
             + (["pv_potential"] if min_pv_potential_kwp is not None else []) + (["data_centers"] if data_center else []))
-# Tab 56 lists only non-residential functions; residential buildings (EZFH/MFH) have no process heat -> 'Nein'.
-# Other functions missing from Tab 56 stay NULL (not rated).
-PROCESS_HEAT_EXPR = ("COALESCE(kph.process_heat, CASE WHEN kg.residential_split OR kg.kww_type IN ('ezfh', 'mfh') "
-                     "THEN 'Nein' END)")
-
-
-def process_heat_condition(value: bool) -> str:
-    """'Ja/Nein' (greenhouses: yes for horticulture, no for agriculture) counts as possible process heat."""
-    return "kph.process_heat IN ('Ja', 'Ja/Nein')" if value else "COALESCE(kph.process_heat, 'Nein') = 'Nein'"
-
-
 def district_condition(names: list[str], params: dict, geom: str = "b.geom") -> str:
     """Spatial filter on named Berlin districts (fast for a few districts, GiST on both sides)."""
     ors = []
@@ -397,12 +395,18 @@ def _address_uuids(db: Session, q: str) -> tuple[list[str], str | None]:
     number = (m.group(2) or "").replace(" ", "").lower() if m else ""
     if len(street) < 2:
         return [], None
+    args = {"like": f"%{street}%",
+            "rx": rf"(^|;\s*){re.escape(street)}" + (rf"\s*{re.escape(number)}([^0-9a-z]|$)" if number else "")}
     rows = db.execute(text("""
         SELECT e.uuid, e.street_name FROM emp.emblive e
         WHERE lower(e.street_name) LIKE :like AND lower(e.street_name) ~ :rx
-        ORDER BY e.street_name LIMIT 50"""),
-        {"like": f"%{street}%",
-         "rx": rf"(^|;\s*){re.escape(street)}" + (rf"\s*{re.escape(number)}([^0-9a-z]|$)" if number else "")}).all()
+        ORDER BY e.street_name LIMIT 50"""), args).all()
+    if not rows:
+        # buildings without an EnergyMap heating value (e.g. hospitals) are only in the cadastre addresses
+        rows = db.execute(text("""
+            SELECT b.uuid, b.namlag AS street_name FROM emc.building b
+            WHERE lower(b.namlag) LIKE :like AND lower(b.namlag) ~ :rx
+            ORDER BY b.namlag LIMIT 50"""), args).all()
     return [r.uuid for r in rows], (rows[0].street_name if rows else None)
 
 
@@ -440,7 +444,6 @@ FIND_BUILDINGS_SORT = {
     "cooling_annual": "cooling_annual",
     "cooling_capacity": "cooling_capacity_kw",
     "heating_demand": "heating_demand",
-    "kww_heat_demand": "kww_heat_demand",
     "pv_potential": "pv_potential_kwp",
     "pv_installed": "pv_installed_kwp",
     "cooling_actual": "cooling_actual_kwh",
@@ -467,20 +470,11 @@ BUILDING_FUNCTION_PROP = {
         "'Rechenzentrum' works too (from OpenStreetMap/PeeringDB, not complete)."
     ),
 }
-PROCESS_HEAT_PROP = {
-    "type": "boolean",
-    "description": (
-        "true: only buildings whose function has process heat according to the KWW heat-planning catalogue "
-        "(Tab 56: e.g. swimming pools, hospitals, production, care homes); false: only those without. This is a "
-        "relevance flag per building function, not a measured or computed amount."
-    ),
-}
 
 FIND_BUILDINGS_SCHEMA = {
     "type": "object",
     "properties": {
         "building_function": BUILDING_FUNCTION_PROP,
-        "process_heat": PROCESS_HEAT_PROP,
         **EXTRA_FILTER_PROPS,
         "usage_zone_type": {
             "type": "string",
@@ -507,7 +501,7 @@ FIND_BUILDINGS_SCHEMA = {
         "scope": {"type": "string", "enum": ["view", "berlin"], "description": "'view' (default): drawn area or visible map. 'berlin': all of Berlin"},
         "near_place": {"type": "string", "description": "Named place in Berlin (e.g. 'Tiergarten'); use with max_distance_m"},
         "max_distance_m": {"type": "number", "description": "With near_place: maximum distance in meters (3 km = 3000)"},
-        "sort_by": {"type": "string", "enum": list(FIND_BUILDINGS_SORT), "description": "What the largest results are sorted by (rankings, 'höchster ...'); default cooling_annual. kww_heat_demand = heat demand after the KWW catalogue; u_mean / u_wall / u_window = worst (highest) typical U-values ('schlechteste U-Werte')"},
+        "sort_by": {"type": "string", "enum": list(FIND_BUILDINGS_SORT), "description": "What the largest results are sorted by (rankings, 'höchster ...'); default cooling_annual. u_mean / u_wall / u_window = worst (highest) typical U-values ('schlechteste U-Werte')"},
         **SELECTION_PROPS,
         "min_pet_14h": {"type": "number", "description": "Minimum heat stress by day (PET at 2 pm, °C) at the building. ALWAYS set it when the question asks for buildings with high/strong heat stress (35) or extreme heat stress (41); without it the results are not selected by heat."},
         "heat_vulnerable": {"type": "boolean", "description": "true: only buildings in areas with very unfavourable heat stress day and night or climatically vulnerable areas (Planungshinweiskarte Stadtklima 2022)"},
@@ -671,8 +665,7 @@ TOOLS = [
             "otherwise the currently visible map area) matching filters, and show them on the map. "
             "Heating demand is a real building-specific annual estimate; cooling demand is a "
             "generic per-usage-type placeholder (not a simulation result). Each building also carries its "
-            "ALKIS building function, the heat demand after the KWW catalogue (gross floor area × KWW value, "
-            "heating + hot water, 2025) and whether its function has process heat (KWW). For concrete kinds of "
+            "ALKIS building function. For concrete kinds of "
             "buildings (schools, daycare, pools, hospitals ...) use building_function. If a point or line was drawn "
             "and the user gave a distance ('im Abstand von 100m', 'im Radius von 10m'), pass it as "
             "buffer_distance_m to search within that distance. Use this whenever the user asks about "
@@ -822,10 +815,10 @@ def _execute_find_buildings(
         if cond is None:
             return {"error": f"Gebäudefunktion '{building_function}' ist im ALKIS-Katalog nicht bekannt"}
         conditions.append(cond)
-        sources.append("data_centers" if cond == DC_IN else "alkis_function")
-    if process_heat is not None:
-        conditions.append(process_heat_condition(process_heat))
-        sources.append("kww_process_heat")
+        if DC_IN in cond:
+            sources.append("data_centers")
+        if cond != DC_IN:
+            sources.append("alkis_function")
     conditions += extra_conditions(params, owner, new_building, has_pv, min_pv_potential_kwp, data_center)
     sources += extra_sources(owner=owner, has_pv=has_pv, min_pv_potential_kwp=min_pv_potential_kwp,
                              data_center=data_center)
@@ -871,17 +864,17 @@ def _execute_find_buildings(
 
     where_extra = f"AND {' AND '.join(conditions)}" if conditions else ""
 
-    # Heating stays building-specific via emp.emblive (EnergyMap) and the KWW catalogue; cooling demand is the
+    # Heating stays building-specific via emp.emblive (EnergyMap); cooling demand is the
     # mock-up per building function and age class in the requested scenario (cooling.py).
     base_from = """
         FROM emc.building b
         LEFT JOIN emc.param_building pb ON pb.bldg_uuid = b.uuid
         LEFT JOIN emp.emblive el ON el.uuid = b.uuid
         {COOL_JOIN}
-        {KWW_JOINS}
+        {EXTRA_JOINS}
         WHERE 1=1
-    """.replace("{KWW_JOINS}", KWW_JOINS).replace("{COOL_JOIN}", cooling.COOL_JOIN)
-    sources += ["alkis_function", "kww_heat", "kww_process_heat"]
+    """.replace("{EXTRA_JOINS}", EXTRA_JOINS).replace("{COOL_JOIN}", cooling.COOL_JOIN)
+    sources += ["alkis_function"]
     sources = list(dict.fromkeys(sources))
 
     total = db.execute(text(f"SELECT count(*) AS total {base_from} {where_extra}"), params).one().total
@@ -903,8 +896,6 @@ def _execute_find_buildings(
                 pb."PrimaryUsageZoneType" AS usage_zone_type,
                 b.gfk,
                 kg.gfk_name AS building_function,
-                kh.heat_dhw_kwh_a AS kww_heat_demand,
-                {PROCESS_HEAT_EXPR} AS process_heat,
                 {OWNER_EXPR} AS plot_owner,
                 pvp.potential_kwp AS pv_potential_kwp,
                 pvi.installed_kwp AS pv_installed_kwp,
@@ -943,8 +934,6 @@ def _execute_find_buildings(
                 "building_function": row.building_function,
                 "gfk": str(row.gfk) if row.gfk is not None else None,  # a code, not a number (no "3.022")
                 "year_built": row.year_built,
-                "kww_heat_demand": float(row.kww_heat_demand) if row.kww_heat_demand is not None else None,
-                "process_heat": row.process_heat,
                 "plot_owner": row.plot_owner,
                 "pv_potential_kwp": float(row.pv_potential_kwp) if row.pv_potential_kwp is not None else None,
                 "pv_installed_kwp": float(row.pv_installed_kwp) if row.pv_installed_kwp is not None else None,
@@ -969,7 +958,6 @@ def _execute_find_buildings(
         sources = list(dict.fromkeys(sources))
     cooling_values = [f["properties"]["cooling_annual"] for f in features if f["properties"]["cooling_annual"] is not None]
     heating_values = [f["properties"]["heating_demand"] for f in features if f["properties"]["heating_demand"] is not None]
-    kww_values = [f["properties"]["kww_heat_demand"] for f in features if f["properties"]["kww_heat_demand"] is not None]
     functions: dict[str, int] = {}
     for f in features:
         bf = f["properties"]["building_function"] or "unbekannt"
@@ -989,8 +977,6 @@ def _execute_find_buildings(
             field("gfk", "nominal", "ALKIS-Code"),
             field("year_built", "ordinal", "Baujahr"),
             field("heating_demand", "quantitative", "Heizwärmebedarf", "kWh/a"),
-            field("kww_heat_demand", "quantitative", "Wärmebedarf KWW (Heizung + Warmwasser)", "kWh/a"),
-            field("process_heat", "nominal", "Prozesswärme (KWW)"),
             field("plot_owner", "nominal", "Grundstückseigentum"),
             field("pv_potential_kwp", "quantitative", "PV-Potenzial Dach", "kWp"),
             field("pv_installed_kwp", "quantitative", "PV installiert (ab 30 kWp / öffentlich)", "kWp"),
@@ -1001,10 +987,10 @@ def _execute_find_buildings(
             field("cooling_capacity_kw", "quantitative", "benötigte Kälteleistung", "kW"),
             field("electricity_demand_cooling_kwh", "quantitative", "Kältestrom bei Deckung des Bedarfs", "kWh/a"),
             field("electric_power_cooling_kw", "quantitative", "elektrische Leistung der Kälteerzeugung", "kW"),
-            field("cooling_actual_kwh", "quantitative", "Kälteverbrauch (aus installierter Leistung, Abgleich)", "kWh/a"),
-            field("cooling_actual_min", "quantitative", "Kälteverbrauch min", "kWh/a"),
-            field("cooling_actual_max", "quantitative", "Kälteverbrauch max", "kWh/a"),
-            field("chiller_capacity_kw", "quantitative", "installierte Kälteleistung erkannter Anlagen", "kW"),
+            field("cooling_actual_kwh", "quantitative", "bilanzierter Kälteenergieverbrauch (erkannte Anlagen)", "kWh/a"),
+            field("cooling_actual_min", "quantitative", "bilanzierter Kälteenergieverbrauch min", "kWh/a"),
+            field("cooling_actual_max", "quantitative", "bilanzierter Kälteenergieverbrauch max", "kWh/a"),
+            field("chiller_capacity_kw", "quantitative", "installierte Kälteleistung (erkannte Anlagen)", "kW"),
             field("electricity_cooling_kwh", "quantitative", "Kältestrom (Schätzung, Mittel)", "kWh/a"),
             field("electricity_cooling_min", "quantitative", "Kältestrom min", "kWh/a"),
             field("electricity_cooling_max", "quantitative", "Kältestrom max", "kWh/a"),
@@ -1027,7 +1013,7 @@ def _execute_find_buildings(
             field("heat_vulnerable_area", "nominal", "stadtklimatisch vulnerables Gebiet"),
         ],
         [
-            {k: (round(float(v), 1) if k in ("heating_demand", "kww_heat_demand") and v is not None else v)
+            {k: (round(float(v), 1) if k == "heating_demand" and v is not None else v)
              for k, v in f["properties"].items()}
             for f in features
         ],
@@ -1041,7 +1027,7 @@ def _execute_find_buildings(
                "min_cooling_capacity_kw": min_cooling_capacity_kw, "max_cooling_capacity_kw": max_cooling_capacity_kw,
                "has_chiller": has_chiller, "districts": districts, "scope": scope, "near_place": near_place,
                "max_distance_m": max_distance_m, "sort_by": sort_by, "building_function": building_function,
-               "process_heat": process_heat, "owner": owner, "new_building": new_building, "has_pv": has_pv,
+               "owner": owner, "new_building": new_building, "has_pv": has_pv,
                "min_pv_potential_kwp": min_pv_potential_kwp, "data_center": data_center, **sc,
                "min_pet_14h": min_pet_14h, "heat_vulnerable": heat_vulnerable, "address": address, "place": place},
         notes=notes + [cooling.note(sc), "Benötigte Kälteleistung = Kältebedarf / Volllaststunden der Nutzung (Annahme).",
@@ -1074,9 +1060,7 @@ def _execute_find_buildings(
             "sum_cooling_demand_kwh": round(sum(cooling_values)) if cooling_values else None,
             "avg_cooling_demand_kwh": round(sum(cooling_values) / len(cooling_values), 1) if cooling_values else None,
             "avg_heating_demand_kwh": round(sum(heating_values) / len(heating_values), 1) if heating_values else None,
-            "sum_kww_heat_demand_kwh": round(sum(kww_values)) if kww_values else None,
             "building_functions": dict(sorted(functions.items(), key=lambda kv: -kv[1])[:8]),
-            "with_process_heat": sum(1 for f in features if f["properties"]["process_heat"] in ("Ja", "Ja/Nein")),
             "on_state_owned_plot": sum(1 for f in features if f["properties"]["plot_owner"].startswith("Land Berlin")),
             "sum_pv_potential_kwp": round(sum(f["properties"]["pv_potential_kwp"] or 0 for f in features)),
             "with_pv_installed": sum(1 for f in features if f["properties"]["pv_installed_kwp"]),

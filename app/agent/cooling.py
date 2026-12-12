@@ -140,5 +140,22 @@ def note(sc: dict) -> str:
             "Korrekturfaktoren), keine Simulation.")
 
 
-ACTUAL_NOTE = ("Kälteverbrauch = Schätzung aus der installierten Leistung erkannter Kälteanlagen (Luftbild) mit "
-               "Volllaststunden, nur für Gebäude mit erkannter Anlage; Abgleich zum Kältebedarf, große Unsicherheit.")
+ACTUAL_NOTE = ("Bilanzierter Kälteenergieverbrauch = Schätzung aus der installierten Kälteleistung erkannter "
+               "Kälteanlagen (Luftbild) mit Volllaststunden, nur für Gebäude mit erkannter Anlage; Abgleich zum "
+               "Kältebedarf, große Unsicherheit.")
+
+# Steffi, 12.12.2026: a cooling demand (assumed or simulated) says what it would take to keep the set-point, not
+# that a chiller exists. Shown with every result that carries a cooling demand.
+DEMAND_NOTE = ("Auch wenn für ein Gebäude ein Kältebedarf berechnet oder simuliert ist, heißt das nicht, dass dort "
+               "Kälteanlagen vorhanden sind. Viele Gebäude haben schon heute an einigen Sommertagen ein "
+               "Überhitzungsproblem. In landeseigenen Gebäuden (außer Hochschule, Forschung und Krankenhaus) und in "
+               "Wohngebäuden werden bislang generell keine oder kaum Kälteanlagen verbaut.")
+
+
+def with_demand_note(fr: dict | None) -> dict | None:
+    """Add DEMAND_NOTE to a frame that shows a cooling demand (field label with 'Kältebedarf')."""
+    if not fr or DEMAND_NOTE in (fr.get("notes") or []):
+        return fr
+    if not any("Kältebedarf" in (f.get("label") or "") for f in fr.get("fields") or []):
+        return fr
+    return {**fr, "notes": list(fr.get("notes") or []) + [DEMAND_NOTE]}
