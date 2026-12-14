@@ -672,9 +672,19 @@ def list_buildings_3d(
 
 
 # Many trees in Baumbestand lack crown diameter and/or height (whole districts for the park trees, e.g.
-# Steglitz-Zehlendorf, Neukölln). Fixed substitutes (set by the user, until treetool measures them): crown
-# diameter 10 m, height 19 m. Flagged in the response as krone_geschaetzt / hoehe_geschaetzt.
-CROWN_DIAMETER_SQL = "COALESCE(NULLIF(kronedurch, 0), 10)"
+# Steglitz-Zehlendorf, Neukölln). Substitutes until treetool measures them: a missing crown diameter is estimated
+# from the height (Steffi, 14.12.2026: 3 m -> 1 m, 7 m -> 3-5 m, 12 m -> 6-8 m; above that the median of the
+# register's street trees with both values: 16 m -> 9 m, 20 m -> 10 m), piecewise linear; without height 10 m.
+# Missing height: 19 m. Flagged in the response as krone_geschaetzt / hoehe_geschaetzt.
+CROWN_DIAMETER_SQL = """CASE
+    WHEN kronedurch > 0 THEN kronedurch
+    WHEN baumhoehe > 20 THEN LEAST(12, 10 + (baumhoehe - 20) * 0.25)
+    WHEN baumhoehe > 16 THEN 9 + (baumhoehe - 16) * 0.25
+    WHEN baumhoehe > 12 THEN 7 + (baumhoehe - 12) * 0.5
+    WHEN baumhoehe > 7 THEN 4 + (baumhoehe - 7) * 0.6
+    WHEN baumhoehe > 3 THEN 1 + (baumhoehe - 3) * 0.75
+    WHEN baumhoehe > 0 THEN baumhoehe / 3.0
+    ELSE 10 END"""
 TREE_HEIGHT_SQL = "COALESCE(NULLIF(baumhoehe, 0), 19)"
 
 
