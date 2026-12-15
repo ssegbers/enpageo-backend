@@ -781,7 +781,7 @@ def store_study_response(req: StudyResponse, x_study_token: str | None = Header(
     token = os.getenv("STUDY_API_TOKEN")
     if not token or x_study_token != token:
         raise HTTPException(status_code=403, detail="forbidden")
-    if req.code is not None and not re.fullmatch(r"T\d{2}", req.code):
+    if req.code is not None and not re.fullmatch(r"T\d{2}|F00", req.code):  # F00 = test environment
         raise HTTPException(status_code=400, detail="invalid code")
     row = db.execute(
         text("INSERT INTO core_study.response (code, payload) VALUES (:code, CAST(:payload AS jsonb)) RETURNING id"),
