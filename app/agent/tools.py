@@ -316,8 +316,9 @@ def extra_conditions(params: dict, owner: str | None = None, new_building: bool 
                      data_center: bool | None = None, min_cooling_capacity_kw: float | None = None,
                      max_cooling_capacity_kw: float | None = None, min_cooling_demand: float | None = None,
                      max_cooling_demand: float | None = None, has_chiller: bool | None = None,
+                     min_pet_14h: float | None = None, heat_vulnerable: bool | None = None,
                      **_ignored) -> list[str]:
-    # The cooling filters (capacity, demand, detected chiller) come from the cadastre panel (kataster.py) for the
+    # The cooling and heat filters (capacity, demand, detected chiller, PET, vulnerable area) come from the cadastre panel (kataster.py) for the
     # summarising tools; find_buildings sets them itself and does not pass them here. They need the scenario
     # factors bound (cooling.bind) before the query runs.
     cond = []
@@ -329,7 +330,13 @@ def extra_conditions(params: dict, owner: str | None = None, new_building: bool 
             cond.append(sql)
             params[key] = value
     if has_chiller is not None:
-        cond.append(HAS_CHILLER_EXPR if has_chiller else f"NOT {HAS_CHILLER_EXPR}")
+        # cact is joined in EXTRA_JOINS; "NOT uuid = ANY(ARRAY(...))" scanned the whole list per building (20 s for Mitte)
+        cond.append("cact.uuid IS NOT NULL" if has_chiller else "cact.uuid IS NULL")
+    if min_pet_14h is not None:
+        cond.append("bcl.pet14h >= :f_min_pet")
+        params["f_min_pet"] = min_pet_14h
+    if heat_vulnerable is not None:
+        cond.append(("" if heat_vulnerable else "NOT ") + "COALESCE(bcl.very_unfavourable OR bcl.vulnerable_area, false)")
     if owner in OWNER_CLASSES:
         cond.append(OWNER_CLASSES[owner])
     if new_building is not None:
