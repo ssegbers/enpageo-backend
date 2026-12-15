@@ -533,6 +533,9 @@ def run_kataster(db: Session, state: dict, bbox: str | None, polygon: dict | Non
                   search_polygon, top_n)
     elif layer == "priority":
         out = _priority(db, args, bbox, search_polygon, top_n)
+        # the strip under the map (demand, heat) needs the area's key figures, which the priority list leaves out
+        out["strip_kpis"] = [x for x in key_figures(db, bbox, search_polygon, args)
+                             if x["name"] in ("cooling_demand", "heat_share", "heat_pet", "heat_tair")]
     else:
         out = _buildings(db, layer if layer in BUILDING_LAYERS else "cooling_demand", args, bbox, search_polygon, top_n,
                          (state.get("scenario") or {}).get("supply"))
@@ -938,13 +941,18 @@ PRIORITY_DAYS = 10   # overheating: more than this many days above PRIORITY_TH w
 PRIORITY_TH = 30
 PRIORITY_CRITERIA = (("sensitive", "sensible Nutzung"), ("heat", "hitzebelastete Lage"),
                      ("no_chiller", "keine Kälteanlage erkannt"), ("overheating", "Überhitzung ohne Kühlung"))
-PRIORITY_RULE = ("Priorisierung nach fester Regel, je erfülltem Kriterium ein Punkt (0–4, alle gleich gewichtet, "
-                 "vorläufig bis zur fachlichen Festlegung): sensible Nutzung (Schule, Kita, Krankenhaus, Pflegeheim; "
-                 "ALKIS-Gebäudefunktion); hitzebelastete Lage (sehr ungünstige Wärmebelastung tags und nachts oder "
-                 "klimatisch vulnerabler Bereich, Planungshinweiskarte Stadtklima 2022); keine Kälteanlage im Luftbild "
-                 f"erkannt; Überhitzung ohne Kühlung (mehr als {PRIORITY_DAYS} Tage über {PRIORITY_TH} °C im gewählten "
-                 "Szenario, Platzhalterwerte). Bei gleicher Punktzahl zuerst mehr Überhitzungstage, dann höherer "
-                 "Kältebedarf. Gezeigt werden Gebäude mit mindestens einem Punkt.")
+# weights fixed 15.12.2026 (Steffi): the use and the overheating weigh most; a missing unit applies to 99 % of
+# Berlin's buildings and only orders buildings of the same use and site
+PRIORITY_WEIGHTS = {"sensitive": 3, "overheating": 3, "heat": 2, "no_chiller": 1}
+PRIORITY_MAX = sum(PRIORITY_WEIGHTS.values())
+PRIORITY_CLASSES = ((6, "hoch (6–9 Punkte)"), (4, "mittel (4–5 Punkte)"), (1, "niedrig (1–3 Punkte)"))
+PRIORITY_RULE = ("Priorisierung nach fester Regel mit Gewichten (höchstens 9 Punkte): sensible Nutzung 3 Punkte "
+                 "(Schule, Kita, Krankenhaus, Pflegeheim; ALKIS-Gebäudefunktion); Überhitzung ohne Kühlung 3 Punkte "
+                 f"(mehr als {PRIORITY_DAYS} Tage über {PRIORITY_TH} °C im gewählten Szenario, Platzhalterwerte); "
+                 "hitzebelastete Lage 2 Punkte (sehr ungünstige Wärmebelastung tags und nachts oder klimatisch "
+                 "vulnerabler Bereich, Planungshinweiskarte Stadtklima 2022); keine Kälteanlage im Luftbild erkannt "
+                 "1 Punkt. Stufen: hoch 6–9, mittel 4–5, niedrig 1–3 Punkte. Bei gleicher Punktzahl zuerst mehr "
+                 "Überhitzungstage, dann höherer Kältebedarf. Gezeigt werden Gebäude mit mindestens einem Punkt.")
 
 
 def _priority(db: Session, args: dict, bbox, polygon, top_n: int) -> dict:
@@ -957,14 +965,15 @@ def _priority(db: Session, args: dict, bbox, polygon, top_n: int) -> dict:
             "heat": "COALESCE(bcl.very_unfavourable OR bcl.vulnerable_area, false)",
             "no_chiller": "cact.uuid IS NULL",
             "overheating": "COALESCE(il.days_over > :nd, false)"}
-    score = " + ".join(f"({c})::int" for c in crit.values())
+    score = " + ".join(f"({c})::int * {PRIORITY_WEIGHTS[k]}" for k, c in crit.items())
     inner = f"""
         SELECT b.uuid, b.namlag, b.hnr, kg.gfk_name AS bf, {cooling.ANNUAL} AS dem, il.days_over AS days,
                {", ".join(f"{c} AS {k}" for k, c in crit.items())}, {score} AS score
         {_BASE} {indoor} {join}
         WHERE {cooling.ANNUAL} IS NOT NULL {where}"""
     t = db.execute(text(f"""SELECT COUNT(*) AS n, {", ".join(f"COUNT(*) FILTER (WHERE {k}) AS {k}" for k in crit)},
-                                   {", ".join(f"COUNT(*) FILTER (WHERE score = {p}) AS s{p}" for p in range(5))}
+                                   {", ".join(f"COUNT(*) FILTER (WHERE score >= {lo} AND score < {hi}) AS c{lo}"
+                                              for lo, hi in ((6, 99), (4, 6), (1, 4)))}
                             FROM ({inner}) x"""), params).one()
     rows = db.execute(text(f"""SELECT * FROM ({inner}) x WHERE score > 0
                                ORDER BY score DESC, days DESC NULLS LAST, dem DESC NULLS LAST LIMIT :cap"""),
@@ -972,25 +981,27 @@ def _priority(db: Session, args: dict, bbox, polygon, top_n: int) -> dict:
     labels = dict(PRIORITY_CRITERIA)
 
     def reasons(r) -> str:
-        out = [labels[k] if k != "overheating" else f"{r.days} Tage über {PRIORITY_TH} °C"
-               for k in crit if getattr(r, k)]
+        out = [(labels[k] if k != "overheating" else f"{r.days} Tage über {PRIORITY_TH} °C")
+               + f" (+{PRIORITY_WEIGHTS[k]})" for k in crit if getattr(r, k)]
         return " · ".join([r.bf] + out if r.bf else out)
-    # categories, not numbers: the map's quantile classes do not fit four whole-number steps
+    # three classes, not numbers: the map's quantile classes do not fit a few whole-number steps
+    def cls(score: int) -> str:
+        return next(name for lo, name in PRIORITY_CLASSES if score >= lo)
     features = [{"type": "Feature", "geometry": None,
-                 "properties": {"bldg_uuid": r.uuid, "value": f"{int(r.score)} von 4 Punkten"}} for r in rows]
-    ranking = _ranking_frame(_ranked(db, rows[:top_n], lambda r: int(r.score), reasons), "Priorität (Punkte von 4)",
+                 "properties": {"bldg_uuid": r.uuid, "value": cls(int(r.score))}} for r in rows]
+    ranking = _ranking_frame(_ranked(db, rows[:top_n], lambda r: int(r.score), reasons), f"Priorität (Punkte von {PRIORITY_MAX})",
                              "Punkte", ["alkis_function", "climate_model", "chillers", "indoor_mockup"], len(rows))
     n = t.n or 0
     kpis = [_kpi("building_count", "Gebäude im Gebiet", n, "Gebäude", integer=True)]
-    kpis += [_kpi(f"prio_{k}", f"Kriterium {labels[k]}", getattr(t, k), "Gebäude", integer=True,
+    kpis += [_kpi(f"prio_{k}", f"Kriterium {labels[k]} (+{PRIORITY_WEIGHTS[k]})", getattr(t, k), "Gebäude", integer=True,
                   share=round(100 * getattr(t, k) / n, 1) if n else None) for k in crit]
-    kpis += [_kpi(f"prio_s{p}", f"{p} von 4 Punkten", getattr(t, f"s{p}"), "Gebäude", integer=True,
-                  share=round(100 * getattr(t, f"s{p}") / n, 1) if n else None) for p in (4, 3, 2, 1)]
+    kpis += [_kpi(f"prio_c{lo}", f"Stufe {name}", getattr(t, f"c{lo}"), "Gebäude", integer=True,
+                  share=round(100 * getattr(t, f"c{lo}") / n, 1) if n else None) for lo, name in PRIORITY_CLASSES]
     return {
         "extent": _extent(db, [r.uuid for r in rows[:2000]]),
         "layer": "building_values_warm",
-        "geojson": {"type": "FeatureCollection", "features": features, "color_by": {"label": "Priorität (Punkte von 4)"}},
-        "legend": {"label": "Priorität (Punkte von 4)", "unit": "Punkte"},
+        "geojson": {"type": "FeatureCollection", "features": features, "color_by": {"label": "Priorität (Stufe)"}},
+        "legend": {"label": "Priorität (Stufe)", "unit": None},
         "kpis": kpis,
         "ranking": ranking,
         "notes": [PRIORITY_RULE, PLACEHOLDER_NOTE, cooling.note(sc), COOLING_ACTUAL_NOTE],
