@@ -955,6 +955,18 @@ def kataster_compare(req: KatasterRequest, db: Session = Depends(get_db)):
     return out
 
 
+@app.post("/api/kataster/group")
+def kataster_group(req: KatasterRequest, db: Session = Depends(get_db)):
+    """Cadastre grouping: the panel's buildings grouped by one or two attributes, one value per group."""
+    from .agent.kataster import run_group
+    try:
+        out = run_group(db, req.state, req.bbox, req.polygon)
+    except LookupError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    out["notes"] = [_clean_note(n) for n in out["notes"]]
+    return out
+
+
 class KatasterBuildingRequest(BaseModel):
     scenario: dict = {}
     lang: str = "de"

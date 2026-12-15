@@ -5,7 +5,8 @@ calls the chat tools make (color_buildings for the map, one key-figure query, th
 so the cadastre and the chat give the same numbers. Proposal: Entwicklung_Kataster/
 Kataster_feste_Ansicht_Leiste_Vorschlag_2026-12-15.md (Gerüst = step 1: area, scenario, layer A1, filters usage /
 year / capacity, key figures, ranking; step 2: cooling units and urban climate; step 3: scenario comparison,
-cooling supply actual / full / full for one usage, building profile)."""
+cooling supply actual / full / full for one usage, building profile; step 4: grouping, comparison of two scenarios
+A/B with the difference on the map, prioritisation by a fixed, disclosed rule)."""
 from __future__ import annotations
 
 import json
@@ -15,9 +16,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from . import cooling
-from .analysis import (_BASE, CHILLER_COLOR_METRICS, CHILLER_GROUPS, INDOOR_JOIN, METRICS, PASSIVE, PLACEHOLDER_NOTE,
-                       _area_sql, _filter_sql, _indoor_delta, color_buildings, cool_places, cooling_scenarios,
-                       heat_stress_map)
+from .analysis import (_BASE, CHILLER_COLOR_METRICS, CHILLER_GROUPS, GROUPS, INDOOR_JOIN, PERIODS, METRICS, PASSIVE, PLACEHOLDER_NOTE,
+                       _area_sql, _filter_sql, _indoor_delta, aggregate_buildings, color_buildings, cool_places,
+                       cooling_scenarios, heat_stress_map)
 from .frames import field, frame
 from .tools import (CHILLER_CAPACITY_NOTE, CHILLER_CLASS_LABEL, COOLING_ACTUAL_NOTE, OWNER_EXPR, _address_uuids, _build_search_geom_expr, district_condition,
                     resolve_place)
@@ -26,7 +27,7 @@ from .tools import (CHILLER_CAPACITY_NOTE, CHILLER_CLASS_LABEL, COOLING_ACTUAL_N
 # chillers, trees) are the map's own and can be combined freely.
 # Buildings coloured by a value: A cooling demand (assumption), B detected chillers per building, G heat at the building
 BUILDING_LAYERS = ("cooling_demand", "cooling_specific", "cooling_capacity", "chiller_capacity", "cooling_actual",
-                   "electricity_cooling", "cooling_coverage", "pet_14h", "t_air_04h")
+                   "electricity_cooling", "cooling_coverage", "pet_14h", "t_air_04h", "priority")
 # E the detected units themselves (roof objects), coloured by a value or their kind
 CHILLER_LAYERS = {f"chillers_{m}": m for m in CHILLER_COLOR_METRICS}
 # G urban climate areas (climate model 2022, current state): heat by day / night, coolest green spaces nearby
@@ -516,12 +517,17 @@ def run_kataster(db: Session, state: dict, bbox: str | None, polygon: dict | Non
         out = _chillers(db, CHILLER_LAYERS[layer], state.get("chillers") or {}, area_args, bbox, search_polygon, top_n)
     elif layer in CLIMATE_LAYERS:
         out = _climate(db, layer, state.get("climate") or {}, area, area_args, bbox, search_polygon, top_n)
+    elif (state.get("ab") or {}).get("on"):
+        out = _ab(db, args, scenario_args(state["ab"].get("scenario") or {}), state["ab"].get("quantity"), bbox,
+                  search_polygon, top_n)
+    elif layer == "priority":
+        out = _priority(db, args, bbox, search_polygon, top_n)
     else:
         out = _buildings(db, layer if layer in BUILDING_LAYERS else "cooling_demand", args, bbox, search_polygon, top_n,
                          (state.get("scenario") or {}).get("supply"))
     out["notes"] = notes + out["notes"]
-    out["scenario"] = cooling.label(cooling.scenario(args.get("climate"), args.get("year"), args.get("measures"),
-                                                     args.get("setpoint")))
+    out.setdefault("scenario", cooling.label(cooling.scenario(args.get("climate"), args.get("year"),
+                                                              args.get("measures"), args.get("setpoint"))))
     return out
 
 
@@ -703,4 +709,274 @@ def building_profile(db: Session, uuid: str, scenario_state: dict) -> dict:
                                                 "specific": f(sim.specific_cooling_kwh_m2),
                                                 "peak_kw": f(sim.peak_cooling_kw)},
         "notes": notes,
+    }
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Step 4: grouping (proposal ⑤ "Gruppieren"), scenario A/B with the difference on the map (②), prioritisation (⑤)
+# ------------------------------------------------------------------------------------------------------------
+def _where(db: Session, params: dict, bbox, polygon, args: dict) -> tuple[str, str, dict]:
+    """(join, where, scenario) of the panel's buildings: area + filters, scenario factors bound into params."""
+    a = dict(args)
+    sc = cooling.scenario(a.pop("climate", None), a.pop("year", None), a.pop("measures", None), a.pop("setpoint", None))
+    cooling.bind(db, params, sc)
+    join, where_area = _area_sql(params, bbox, polygon, a.pop("districts", None), a.pop("scope", None), False,
+                                 a.pop("postcodes", None))
+    where_filter = _filter_sql(params, a.pop("usage_zone_type", None), a.pop("min_year_built", None),
+                               a.pop("max_year_built", None), db, a.pop("building_function", None), None, **a)
+    return join, f"{where_area} {where_filter}", sc
+
+
+def _address(namlag: str | None, hnr: str | None) -> str | None:
+    if namlag and hnr and namlag.endswith(hnr):
+        return namlag
+    return " ".join(x for x in (namlag, hnr) if x) or None
+
+
+def _ranked(db: Session, rows: list, value_of, subtitle_of) -> list[dict]:
+    pos = _positions(db, [r.uuid for r in rows])
+    return [{"rank": k + 1, "id": r.uuid, "kind": "building", "title": _address(r.namlag, r.hnr),
+             "subtitle": subtitle_of(r), "value": value_of(r),
+             "lon": pos.get(r.uuid, (None, None))[0], "lat": pos.get(r.uuid, (None, None))[1]} for k, r in enumerate(rows)]
+
+
+# --- grouping -------------------------------------------------------------------------------------------------
+GROUP_BY = ("usage_type", "building_function", "district", "postcode", "planning_area", "construction_period",
+            "plot_owner", "monument")
+GROUP_METRICS = ("cooling_demand", "cooling_specific", "cooling_capacity", "electricity_demand_cooling",
+                 "chiller_capacity", "cooling_actual", "building_count", "heated_area", "pet_14h")
+SUMMABLE = {"cooling_demand", "cooling_capacity", "electricity_demand_cooling", "chiller_capacity", "cooling_actual",
+            "building_count", "heated_area"}
+MAX_GROUPS = 25        # one grouping: the largest groups, the rest summed up as "übrige"
+MAX_GROUPS_OUTER = 8   # two groupings: the largest outer groups ...
+MAX_GROUPS_INNER = 6   # ... and in each the largest inner groups
+# usage types are stored without umlauts; whole words only, so "Feuerwehr" stays as it is
+_READABLE = (("Gebaeude", "Gebäude"), ("gebaeude", "gebäude"), ("Buero", "Büro"), ("fuer", "für"),
+             ("staette", "stätte"), ("Grosses", "Großes"))
+
+
+def readable(v) -> str:
+    v = "unbekannt" if v is None else str(v)
+    for a, b in _READABLE:
+        v = v.replace(a, b)
+    return v
+
+
+def _fold(rows: list[dict], limit: int, summable: bool, rest_label: str) -> list[dict]:
+    if len(rows) <= limit:
+        return rows
+    keep, rest = rows[: limit - 1], rows[limit - 1:]
+    if not summable:
+        return keep
+    return keep + [{"label": rest_label.format(n=len(rest)), "value": sum(r["value"] or 0 for r in rest),
+                    "count": sum(r["count"] for r in rest), "rest": True}]
+
+
+def run_group(db: Session, state: dict, bbox: str | None, polygon: dict | None) -> dict:
+    """The panel's buildings grouped by one or two attributes, one value per group (aggregate_buildings)."""
+    g = state.get("group") or {}
+    by = [x for x in (g.get("by") or []) if x in GROUP_BY][:2] or ["usage_type"]
+    if len(by) == 2 and by[0] == by[1]:
+        by = by[:1]
+    metric = g.get("metric") if g.get("metric") in GROUP_METRICS else "cooling_demand"
+    area_args, search_polygon, notes = resolve_area(db, state.get("area") or {}, polygon)
+    args = {**area_args, **scenario_args(state.get("scenario") or {}), **filter_args(state.get("filters") or {})}
+    res = aggregate_buildings(db, bbox, search_polygon, metric=metric, group_by=by, **args)
+    if "error" in res:
+        raise LookupError(res["error"])
+    fr = res.get("frame", res)
+    mfield = METRICS[metric][1]
+    summable = metric in SUMMABLE
+    flat = [{"outer": readable(r.get(by[0])), "inner": readable(r.get(by[1])) if len(by) > 1 else None,
+             "value": r.get(metric), "value_min": r.get(f"{metric}_min"), "value_max": r.get(f"{metric}_max"),
+             "count": r.get("building_count", 0)} for r in fr["rows"]]
+    total = sum(r["value"] or 0 for r in flat) if summable else None
+    ordered = by[0] == "construction_period"  # keep the order of the periods
+    if len(by) == 1:
+        rows = [{"label": r["outer"], "value": r["value"], "value_min": r["value_min"], "value_max": r["value_max"],
+                 "count": r["count"]} for r in flat]
+        if not ordered:
+            rows.sort(key=lambda r: -(r["value"] or 0))
+        rows = _fold(rows, MAX_GROUPS, summable, "übrige ({n} Gruppen)")
+    else:
+        outer: dict[str, dict] = {}
+        for r in flat:
+            o = outer.setdefault(r["outer"], {"label": r["outer"], "value": 0.0, "count": 0, "children": []})
+            o["children"].append({"label": r["inner"], "value": r["value"], "count": r["count"]})
+            o["count"] += r["count"]
+            o["value"] += (r["value"] or 0) if summable else 0
+        rows = list(outer.values())
+        if not summable:  # outer value: the building-weighted mean of the inner groups (specific values, PET)
+            for o in rows:
+                n = sum(c["count"] for c in o["children"] if c["value"] is not None)
+                o["value"] = (sum((c["value"] or 0) * c["count"] for c in o["children"]) / n) if n else None
+        if not ordered:
+            rows.sort(key=lambda r: -(r["value"] or 0))
+        periods = [p[0] for p in PERIODS] + ["unbekannt"]
+        for o in rows:
+            if by[1] == "construction_period":  # periods in their order, not by value
+                o["children"].sort(key=lambda c: periods.index(c["label"]) if c["label"] in periods else len(periods))
+            else:
+                o["children"].sort(key=lambda c: -(c["value"] or 0))
+            o["children"] = _fold(o["children"], 99 if by[1] == "construction_period" else MAX_GROUPS_INNER, summable,
+                                  "übrige ({n})")
+        rows = _fold(rows, MAX_GROUPS_OUTER, summable, "übrige ({n} Gruppen)")
+    for r in rows:
+        r["share"] = round(100 * (r["value"] or 0) / total, 1) if total else None
+        for c in r.get("children", []):
+            c["share"] = round(100 * (c["value"] or 0) / total, 1) if total else None
+    labels = {k: GROUPS[k][1]["label"] for k in by}
+    out_notes = notes + list(fr.get("notes", []))
+    if metric not in SUMMABLE:
+        out_notes.append("Mittelwerte je Gruppe; bei zwei Gruppierungen ist der Wert der äußeren Gruppe das nach Zahl "
+                         "der Gebäude gewichtete Mittel ihrer Teilgruppen. Anteile gibt es nur für Summen.")
+    if metric in ("cooling_demand", "cooling_specific", "cooling_capacity", "electricity_demand_cooling"):
+        out_notes.append(cooling.DEMAND_NOTE)
+    return {"by": by, "by_labels": [labels[k] for k in by], "metric": metric, "label": mfield["label"],
+            "unit": mfield.get("unit"), "summable": summable, "total": total, "groups": fr.get("total"),
+            "rows": rows, "notes": out_notes}
+
+
+# --- scenario A/B ---------------------------------------------------------------------------------------------
+AB_QUANTITIES = {"demand": (cooling.ANNUAL, "Kältebedarf", "kWh/a"),
+                 "electricity": (cooling.ELEC, "Kältestrom bei Deckung des Bedarfs", "kWh/a"),
+                 "capacity": (cooling.CAPACITY, "benötigte Kälteleistung", "kW")}
+AB_MIN_CHANGE = 0.5  # buildings whose value changes by less (kWh/a or kW) count as unchanged
+
+
+def _ab(db: Session, args: dict, args_b: dict, quantity: str | None, bbox, polygon, top_n: int) -> dict:
+    """Two scenarios of the same buildings (area + filters from A): per building B - A on the map, sums as key
+    figures, the largest changes as ranking. B takes year, climate, measures and set-point of its own."""
+    q = quantity if quantity in AB_QUANTITIES else "demand"
+    expr, qlabel, unit = AB_QUANTITIES[q]
+    params: dict = {"cap": 40000, "eps": AB_MIN_CHANGE}
+    join, where, sc_a = _where(db, params, bbox, polygon, args)
+    sc_b = cooling.scenario(args_b.get("climate"), args_b.get("year"), args_b.get("measures"), args_b.get("setpoint"))
+    pb: dict = {}
+    cooling.bind(db, pb, sc_b)
+    expr_b = expr
+    for k in sorted(pb, key=len, reverse=True):
+        expr_b = re.sub(rf":{k}\b", f":{k}_b", expr_b)
+        params[f"{k}_b"] = pb[k]
+    a, b = f"COALESCE({expr}, 0)", f"COALESCE({expr_b}, 0)"
+    t = db.execute(text(f"""
+        SELECT COUNT(*) AS n, SUM({a}) AS sa, SUM({b}) AS sb,
+               COUNT(*) FILTER (WHERE {b} - {a} > :eps) AS up, COUNT(*) FILTER (WHERE {b} - {a} < -:eps) AS down
+        {_BASE} {join} WHERE {expr} IS NOT NULL {where}"""), params).one()
+    sa, sb = float(t.sa or 0), float(t.sb or 0)
+    saving = t.up == 0 and t.down > 0  # B only lowers: show the saving A - B, positive, on the cool ramp
+    diff = f"({a} - {b})" if saving else f"({b} - {a})"
+    rows = db.execute(text(f"""
+        SELECT b.uuid, {diff} AS d, {a} AS va, {b} AS vb, b.namlag, b.hnr, kg.gfk_name AS bf
+        {_BASE} {join}
+        WHERE {expr} IS NOT NULL AND abs({diff}) > :eps {where}
+        ORDER BY {diff} DESC LIMIT :cap"""), params).all()
+    vlabel = f"{'Einsparung A − B' if saving else 'Änderung B − A'}: {qlabel}"
+    features = [{"type": "Feature", "geometry": None, "properties": {"bldg_uuid": r.uuid, "value": round(float(r.d), 1)}}
+                for r in rows]
+    top = rows[:top_n]
+    ranking = _ranking_frame(_ranked(db, top, lambda r: round(float(r.d), 1),
+                                     lambda r: " · ".join(x for x in (r.bf, f"A {_short(float(r.va), unit)} → "
+                                                                              f"B {_short(float(r.vb), unit)}") if x)),
+                             vlabel, unit, ["cooling_mockup"], len(rows))
+    label_a, label_b = cooling.label(sc_a), cooling.label(sc_b)
+    kpis = [_kpi("building_count", "Gebäude mit Wert", t.n, "Gebäude", integer=True),
+            _kpi("ab_a", f"A: {qlabel}", sa, unit), _kpi("ab_b", f"B: {qlabel}", sb, unit),
+            _kpi("ab_diff", f"Änderung B − A", sb - sa, unit),
+            _kpi("ab_pct", "Änderung in Prozent", round(100 * (sb - sa) / sa, 1) if sa else None, "%"),
+            _kpi("ab_up", "Gebäude mit höherem Wert in B", t.up, "Gebäude", integer=True,
+                 share=round(100 * t.up / t.n, 1) if t.n else None),
+            _kpi("ab_down", "Gebäude mit niedrigerem Wert in B", t.down, "Gebäude", integer=True,
+                 share=round(100 * t.down / t.n, 1) if t.n else None)]
+    notes = [f"Szenario A: {label_a}.", f"Szenario B: {label_b}.",
+             f"Karte: {vlabel} je Gebäude; Gebäude mit einer Änderung unter {AB_MIN_CHANGE} {unit} bleiben grau"
+             + (f" ({len(rows)} von {t.n} eingefärbt, Obergrenze erreicht)" if len(rows) == params["cap"] else "") + ".",
+             cooling.note(sc_a), cooling.DEMAND_NOTE,
+             "Die Kälteversorgung (Ist / Voll) wirkt im A/B-Vergleich nicht; verglichen werden Bedarf, Kältestrom bei "
+             "Deckung des Bedarfs oder benötigte Leistung."]
+    return {
+        "extent": _extent(db, [r.uuid for r in rows[:2000]]),
+        "layer": "building_values_cool" if saving else "building_values_warm",
+        "geojson": {"type": "FeatureCollection", "features": features, "color_by": None},
+        "legend": {"label": vlabel, "unit": unit},
+        "kpis": kpis,
+        "ranking": ranking,
+        "notes": notes,
+        "scenario": f"A: {label_a} · B: {label_b}",
+    }
+
+
+def _short(v: float, unit: str) -> str:
+    if unit == "kWh/a" and abs(v) >= 1e6:
+        return f"{v / 1e6:.1f} GWh/a".replace(".", ",")
+    if unit == "kWh/a" and abs(v) >= 1e3:
+        return f"{v / 1e3:.0f} MWh/a"
+    if unit == "kW" and abs(v) >= 1e3:
+        return f"{v / 1e3:.1f} MW".replace(".", ",")
+    return f"{v:.0f} {unit}"
+
+
+# --- prioritisation -------------------------------------------------------------------------------------------
+# A fixed, disclosed rule (proposal ⑤, F31): one point per criterion, all weighted equally until the weights are
+# set professionally. Ties: more overheating days first, then the larger cooling demand.
+PRIORITY_DAYS = 10   # overheating: more than this many days above PRIORITY_TH without cooling
+PRIORITY_TH = 30
+PRIORITY_CRITERIA = (("sensitive", "sensible Nutzung"), ("heat", "hitzebelastete Lage"),
+                     ("no_chiller", "keine Kälteanlage erkannt"), ("overheating", "Überhitzung ohne Kühlung"))
+PRIORITY_RULE = ("Priorisierung nach fester Regel, je erfülltem Kriterium ein Punkt (0–4, alle gleich gewichtet, "
+                 "vorläufig bis zur fachlichen Festlegung): sensible Nutzung (Schule, Kita, Krankenhaus, Pflegeheim; "
+                 "ALKIS-Gebäudefunktion); hitzebelastete Lage (sehr ungünstige Wärmebelastung tags und nachts oder "
+                 "klimatisch vulnerabler Bereich, Planungshinweiskarte Stadtklima 2022); keine Kälteanlage im Luftbild "
+                 f"erkannt; Überhitzung ohne Kühlung (mehr als {PRIORITY_DAYS} Tage über {PRIORITY_TH} °C im gewählten "
+                 "Szenario, Platzhalterwerte). Bei gleicher Punktzahl zuerst mehr Überhitzungstage, dann höherer "
+                 "Kältebedarf. Gezeigt werden Gebäude mit mindestens einem Punkt.")
+
+
+def _priority(db: Session, args: dict, bbox, polygon, top_n: int) -> dict:
+    params: dict = {"cap": 40000, "th": PRIORITY_TH, "nd": PRIORITY_DAYS}
+    join, where, sc = _where(db, params, bbox, polygon, args)
+    params["d"] = _indoor_delta(db, sc)
+    sens = _usage_sql(db, params, "sensibel")
+    indoor = INDOOR_JOIN.replace("    JOIN", "    LEFT JOIN")
+    crit = {"sensitive": f"COALESCE({sens}, false)",
+            "heat": "COALESCE(bcl.very_unfavourable OR bcl.vulnerable_area, false)",
+            "no_chiller": "cact.uuid IS NULL",
+            "overheating": "COALESCE(il.days_over > :nd, false)"}
+    score = " + ".join(f"({c})::int" for c in crit.values())
+    inner = f"""
+        SELECT b.uuid, b.namlag, b.hnr, kg.gfk_name AS bf, {cooling.ANNUAL} AS dem, il.days_over AS days,
+               {", ".join(f"{c} AS {k}" for k, c in crit.items())}, {score} AS score
+        {_BASE} {indoor} {join}
+        WHERE {cooling.ANNUAL} IS NOT NULL {where}"""
+    t = db.execute(text(f"""SELECT COUNT(*) AS n, {", ".join(f"COUNT(*) FILTER (WHERE {k}) AS {k}" for k in crit)},
+                                   {", ".join(f"COUNT(*) FILTER (WHERE score = {p}) AS s{p}" for p in range(5))}
+                            FROM ({inner}) x"""), params).one()
+    rows = db.execute(text(f"""SELECT * FROM ({inner}) x WHERE score > 0
+                               ORDER BY score DESC, days DESC NULLS LAST, dem DESC NULLS LAST LIMIT :cap"""),
+                      params).all()
+    labels = dict(PRIORITY_CRITERIA)
+
+    def reasons(r) -> str:
+        out = [labels[k] if k != "overheating" else f"{r.days} Tage über {PRIORITY_TH} °C"
+               for k in crit if getattr(r, k)]
+        return " · ".join([r.bf] + out if r.bf else out)
+    # categories, not numbers: the map's quantile classes do not fit four whole-number steps
+    features = [{"type": "Feature", "geometry": None,
+                 "properties": {"bldg_uuid": r.uuid, "value": f"{int(r.score)} von 4 Punkten"}} for r in rows]
+    ranking = _ranking_frame(_ranked(db, rows[:top_n], lambda r: int(r.score), reasons), "Priorität (Punkte von 4)",
+                             "Punkte", ["alkis_function", "climate_model", "chillers", "indoor_mockup"], len(rows))
+    n = t.n or 0
+    kpis = [_kpi("building_count", "Gebäude im Gebiet", n, "Gebäude", integer=True)]
+    kpis += [_kpi(f"prio_{k}", f"Kriterium {labels[k]}", getattr(t, k), "Gebäude", integer=True,
+                  share=round(100 * getattr(t, k) / n, 1) if n else None) for k in crit]
+    kpis += [_kpi(f"prio_s{p}", f"{p} von 4 Punkten", getattr(t, f"s{p}"), "Gebäude", integer=True,
+                  share=round(100 * getattr(t, f"s{p}") / n, 1) if n else None) for p in (4, 3, 2, 1)]
+    return {
+        "extent": _extent(db, [r.uuid for r in rows[:2000]]),
+        "layer": "building_values_warm",
+        "geojson": {"type": "FeatureCollection", "features": features, "color_by": {"label": "Priorität (Punkte von 4)"}},
+        "legend": {"label": "Priorität (Punkte von 4)", "unit": "Punkte"},
+        "kpis": kpis,
+        "ranking": ranking,
+        "notes": [PRIORITY_RULE, PLACEHOLDER_NOTE, cooling.note(sc), COOLING_ACTUAL_NOTE],
     }
