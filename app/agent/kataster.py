@@ -236,7 +236,9 @@ def key_figures(db: Session, bbox: str | None, polygon: dict | None, args: dict,
     cols = ", ".join(f"{METRICS[k][0]} AS {k}" for k in KPIS if k != "building_count")
     s_elec, s_power, s_label = supply_exprs(db, params, supply)
     r = db.execute(text(f"SELECT COUNT(*) AS building_count, COUNT(cact.uuid) AS with_chiller, {cols}, "
-                        f"SUM({s_elec}) AS supply_elec, SUM({s_power}) AS supply_power "
+                        f"SUM({s_elec}) AS supply_elec, SUM({s_power}) AS supply_power, "
+                        "AVG(bcl.pet14h) AS pet, AVG(bcl.t2m04h) AS tair, "
+                        "COUNT(*) FILTER (WHERE bcl.very_unfavourable OR bcl.vulnerable_area) AS heat_n "
                         f"{_BASE} {join} WHERE 1=1 {where_area} {where_filter}"), params).one()
     out = []
     for k in KPIS:
@@ -252,6 +254,13 @@ def key_figures(db: Session, bbox: str | None, polygon: dict | None, args: dict,
                 "group": "supply"})
     out.append({"name": "coverage", "label": "Deckungsgrad: bilanzierter Verbrauch der erkannten Anlagen je Kältebedarf",
                 "unit": "%", "value": round(100 * float(act) / float(dem), 1) if dem and act is not None else None})
+    # heat at the buildings (climate model 2022, current state): shown apart from the other figures
+    out += [{"name": "heat_share", "label": "Gebäude in hitzebelasteter Lage", "unit": "%", "group": "heat",
+             "value": round(100 * r.heat_n / n, 1) if n else None},
+            {"name": "heat_pet", "label": "PET 14 Uhr (Mittel der Gebäude)", "unit": "°C", "group": "heat",
+             "value": round(float(r.pet), 1) if r.pet is not None else None},
+            {"name": "heat_tair", "label": "Luft 4 Uhr (Mittel der Gebäude)", "unit": "°C", "group": "heat",
+             "value": round(float(r.tair), 1) if r.tair is not None else None}]
     out.insert(1, {"name": "with_chiller", "label": "davon mit erkannter Kälteanlage", "unit": "Gebäude",
                    "value": r.with_chiller, "share": round(100 * r.with_chiller / n, 1) if n else None})
     return out
@@ -558,6 +567,10 @@ def run_compare(db: Session, state: dict, bbox: str | None, polygon: dict | None
         if cmp_.get("all_climates", True):
             sc.pop("climate", None)
     fr = cooling_scenarios(db, bbox, search_polygon, compare=by, quantity=quantity, **sc, **args)
+    if by == "measures":  # the measure's key next to its label, for the panel's measure cards
+        keys = {label: key for key, label in cooling.MEASURE_LABEL.items()}
+        for r in fr["rows"]:
+            r["measure"] = keys.get(r.get("scenario"))
     return {"by": by, "quantity": quantity, "kind": fr["kind"], "fields": fr["fields"], "rows": fr["rows"],
             "notes": notes + fr.get("notes", []) + [cooling.DEMAND_NOTE]}
 
