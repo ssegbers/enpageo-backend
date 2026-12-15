@@ -404,6 +404,19 @@ COLOR_METRICS = {
 }
 
 # categories: metric -> (SQL value per building, label, sources). Coloured with a fixed palette, plus counts per category.
+# Values only the cadastre panel colours by (kataster.py); not offered to the chat model, whose tool schema lists
+# COLOR_METRICS only
+CADASTRE_COLOR_METRICS = {
+    "chiller_capacity": ("cact.capacity_kw_mean", "installierte Kälteleistung (erkannte Anlagen)", "kW", "cool",
+                         ["chillers", "chiller_estimate"]),
+    "electricity_cooling": ("cact.electricity_kwh_mean", "Kältestrom (Schätzung, erkannte Anlagen)", "kWh/a", "cool",
+                            ["chillers", "chiller_estimate"]),
+    # balanced consumption of detected chillers / assumed demand: how much of the demand the detected units cover
+    "cooling_coverage": (f"100 * cact.cooling_kwh_mean / NULLIF({cooling.ANNUAL}, 0)",
+                         "Deckungsgrad: bilanzierter Verbrauch der erkannten Anlagen je Kältebedarf", "%", "cool",
+                         ["chillers", "chiller_estimate", "cooling_mockup"]),
+}
+
 COLOR_CATEGORIES = {
     "construction_period": (PERIOD_EXPR, "Baualtersklasse", ["building_params"]),
     "building_function": ("kg.gfk_name", "Gebäudefunktion (ALKIS)", ["alkis_function"]),
@@ -1219,9 +1232,10 @@ def color_buildings(db: Session, bbox: str | None, polygon: dict | None = None, 
     if metric in COLOR_CATEGORIES:
         return _color_buildings_by_category(db, bbox, polygon, metric, districts, scope, postcodes, usage_zone_type,
                                             min_year_built, max_year_built, building_function, process_heat, **extra)
-    if metric not in COLOR_METRICS:
+    metrics = {**COLOR_METRICS, **CADASTRE_COLOR_METRICS}
+    if metric not in metrics:
         return {"error": f"unknown metric {metric}"}
-    expr, label, unit, ramp, sources = COLOR_METRICS[metric]
+    expr, label, unit, ramp, sources = metrics[metric]
     sc = cooling.scenario(climate, year, measures, setpoint)
     params: dict = {"cap": 40000}
     cooling.bind(db, params, sc)
@@ -1495,8 +1509,11 @@ def heat_stress_map(db: Session, bbox: str | None, polygon: dict | None = None, 
                max(c.{col}) AS vmax
         FROM core_base.climate_area c WHERE {' AND '.join(where)}"""),
                     {**params, "t1": 35 if col == "pet14h" else 19, "t2": 41 if col == "pet14h" else 20}).one()
+    stats = None
     if st.n:
         p1, p2 = 100 * float(st.a1 or 0) / float(st.a), 100 * float(st.a2 or 0) / float(st.a)
+        stats = {"areas": st.n, "mean": round(float(st.mean), 1), "max": round(float(st.vmax), 1),
+                 "share_strong": round(p1, 1), "share_extreme": round(p2, 1)}
         if col == "pet14h":
             notes.append(f"{st.n} Flächen, flächengewichtetes Mittel {float(st.mean):.1f} °C PET (höchster Wert "
                          f"{float(st.vmax):.1f} °C); starke Wärmebelastung (> 35 °C) auf {p1:.0f} % der Fläche, extreme "
@@ -1515,6 +1532,7 @@ def heat_stress_map(db: Session, bbox: str | None, polygon: dict | None = None, 
                query={"time": time, "areas": areas, "vulnerable_only": vulnerable_only, "districts": districts,
                       "scope": scope, "address": address, "place": place}, notes=notes)
     fr["geo"] = True
+    fr["stats"] = stats  # for the cadastre's key figures (kataster.py)
     return {"layer": "cells_warm", "geojson": {"type": "FeatureCollection", "features": features, "legend_unit": unit},
             "frame": fr, "summary_for_llm": {"areas": len(rows), "unit": unit, "metric": label,
                                              "hottest": [{k: v for k, v in r.items() if k != "block"} for r in out[:5]],
