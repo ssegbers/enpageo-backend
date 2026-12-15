@@ -279,7 +279,10 @@ def choose_map_table(fr: dict) -> dict:
 
 
 # "model" without a wish (no language model available, e.g. the direct tool endpoint) behaves like the rule
-CHOOSERS = {"rule": choose_rule, "map_table": choose_map_table, "model": lambda fr: choose_model(fr, None)}
+CHOOSERS = {"rule": choose_rule, "map_table": choose_map_table, "model": lambda fr: choose_model(fr, None),
+            # third cadastre of the user study (direct.py): the model picks the representation itself; via /api/answer
+            # (no model) it behaves like the rule
+            "direct": choose_rule}
 
 
 def choose(fr: dict | None, chooser: str = "rule", wish: dict | None = None) -> dict | None:
