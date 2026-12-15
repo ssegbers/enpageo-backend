@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from . import cooling
 from .analysis import (_BASE, CHILLER_COLOR_METRICS, CHILLER_GROUPS, GROUPS, INDOOR_JOIN, PERIODS, METRICS, PASSIVE, PLACEHOLDER_NOTE,
                        _area_sql, _filter_sql, _indoor_delta, aggregate_buildings, color_buildings, cool_places,
-                       cooling_scenarios, heat_stress_map)
+                       cooling_scenarios, heat_stress_map, retrofit_path, street_trees_scenario)
 from .frames import field, frame
 from .tools import (CHILLER_CAPACITY_NOTE, CHILLER_CLASS_LABEL, COOLING_ACTUAL_NOTE, OWNER_EXPR, _address_uuids, _build_search_geom_expr, district_condition,
                     resolve_place)
@@ -526,6 +526,8 @@ def run_kataster(db: Session, state: dict, bbox: str | None, polygon: dict | Non
         out = _chillers(db, CHILLER_LAYERS[layer], state.get("chillers") or {}, area_args, bbox, search_polygon, top_n)
     elif layer in CLIMATE_LAYERS:
         out = _climate(db, layer, state.get("climate") or {}, area, area_args, bbox, search_polygon, top_n)
+    elif layer == "street_trees":
+        out = _trees(db, state.get("trees") or {}, area, area_args, args, polygon, bbox)
     elif (state.get("ab") or {}).get("on"):
         out = _ab(db, args, scenario_args(state["ab"].get("scenario") or {}), state["ab"].get("quantity"), bbox,
                   search_polygon, top_n)
@@ -993,3 +995,78 @@ def _priority(db: Session, args: dict, bbox, polygon, top_n: int) -> dict:
         "ranking": ranking,
         "notes": [PRIORITY_RULE, PLACEHOLDER_NOTE, cooling.note(sc), COOLING_ACTUAL_NOTE],
     }
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Step 5: retrofit path (proposal ⑤ "Sanierungspfad", F45) and new street trees (G5, F43, F4); both placeholders
+# ------------------------------------------------------------------------------------------------------------
+def run_path(db: Session, state: dict, bbox: str | None, polygon: dict | None) -> dict:
+    """Cooling demand of the area year by year with and without a retrofit path (retrofit_path). The area sets the
+    total; the filters and the path's own choice (state-owned or all, order) pick the buildings retrofitted."""
+    p = state.get("path") or {}
+    area_args, search_polygon, notes = resolve_area(db, state.get("area") or {}, polygon)
+    sc = scenario_args(state.get("scenario") or {})
+    sc.pop("year", None)
+    flt = filter_args(state.get("filters") or {})
+    flt.pop("owner", None)  # the path's own choice of buildings decides
+    # retrofit_path takes no construction-year filter (it would clash with its own arguments)
+    if flt.pop("min_year_built", None) is not None or flt.pop("max_year_built", None) is not None:
+        notes.append("Der Baujahr-Filter wirkt beim Sanierungspfad nicht; die übrigen Filter wählen die Gebäude aus.")
+    owner = "land_berlin" if p.get("owner", "land_berlin") == "land_berlin" else "alle"
+    res = retrofit_path(db, bbox, search_polygon, interval_years=_num(p.get("interval_years")),
+                        per_step=_num(p.get("per_step")), start_year=_num(p.get("start_year")),
+                        end_year=_num(p.get("end_year")), order="oldest" if p.get("order") == "oldest" else None,
+                        owner=owner, **sc, **area_args, **flt)
+    if "error" in res:
+        raise LookupError(res["error"])
+    fr = res["frame"]
+    plan = res["summary_for_llm"]["renovated_buildings"]
+    pos = _positions(db, [b["bldg_uuid"] for b in plan])
+    for b in plan:
+        b["lon"], b["lat"] = pos.get(b["bldg_uuid"], (None, None))
+    n_notes = [n.replace("(alle, ", "(alle Gebäude, ") for n in fr.get("notes", [])]
+    return {"rows": fr["rows"], "plan": plan, "query": fr.get("query", {}),
+            "notes": notes + n_notes + [cooling.DEMAND_NOTE]}
+
+
+def _trees(db: Session, opts: dict, area: dict, area_args: dict, args: dict, polygon: dict | None, bbox) -> dict:
+    """New street trees every n metres along a drawn line, a street (name, optionally in the chosen district) or
+    at an address / place (street_trees_scenario); the map shows the trees and the buildings they shade."""
+    street = (opts.get("street") or "").strip() or None
+    drawn = polygon if area.get("kind") == "drawn" else None
+    if not (street or drawn or area_args.get("address") or area_args.get("place")):
+        raise LookupError("Für neue Straßenbäume bitte eine Straße eingeben, im Gebiet eine Adresse oder einen Ort "
+                          "wählen oder eine Linie entlang der Straße zeichnen.")
+    res = street_trees_scenario(db, bbox, drawn, street=street, spacing_m=_num(opts.get("spacing_m")),
+                                districts=area_args.get("districts") if street else None,
+                                address=None if street or drawn else area_args.get("address"),
+                                place=None if street or drawn else area_args.get("place"),
+                                climate=args.get("climate"), year=args.get("year"), setpoint=args.get("setpoint"))
+    if "error" in res:
+        raise LookupError(res["error"])
+    s = res["summary_for_llm"]
+    fr = res["frame"]
+    save = s["saving_mwh_a"]
+    kpis = [_kpi("new_trees", "neue Straßenbäume", s["new_trees"], "Bäume", integer=True),
+            _kpi("existing_trees", "Bäume, die dort schon stehen", s["existing_trees_nearby"], "Bäume", integer=True),
+            _kpi("shaded", "Gebäude mit beschatteter Fassade", s["shaded_buildings"], "Gebäude", integer=True),
+            _kpi("shaded_demand", "Kältebedarf dieser Gebäude ohne neue Bäume", s["cooling_demand_shaded_mwh_a"] * 1000,
+                 "kWh/a"),
+            # saving_mwh_a: positive = less demand (min/std/max in MWh/a)
+            _kpi("tree_saving", f"weniger Kältebedarf durch Verschattung ({s['saving_pct_std']} %, Spanne "
+                                f"{save['min']:.0f} bis {save['max']:.0f} MWh/a)", save["std"] * 1000, "kWh/a"),
+            _kpi("air_cooling", "Abkühlung der Umgebungsluft (Platzhalter)", s["air_cooling_k"], "K")]
+    rows = [{"rank": k + 1, "id": f"street-{k}", "kind": "street", "title": r["street"], "subtitle": None,
+             "value": r["new_trees"], "lon": None, "lat": None} for k, r in enumerate(s["per_street"])]
+    trees = [f for f in res["geojson"]["features"] if f.get("geometry")]
+    return {
+        "extent": _geojson_extent(trees),
+        "layer": res["layer"],
+        "geojson": {**res["geojson"], "color_by": None},
+        "legend": {"label": "Szenario neue Straßenbäume", "unit": None},
+        "kpis": kpis,
+        "ranking": _ranking_frame(rows, "neue Bäume", "Bäume", [x["id"] for x in fr["sources"]], len(rows)),
+        "notes": list(fr.get("notes", [])),
+        "scenario": cooling.label(cooling.scenario(args.get("climate"), args.get("year"), None, args.get("setpoint"))),
+    }
+

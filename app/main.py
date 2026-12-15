@@ -967,6 +967,18 @@ def kataster_group(req: KatasterRequest, db: Session = Depends(get_db)):
     return out
 
 
+@app.post("/api/kataster/path")
+def kataster_path(req: KatasterRequest, db: Session = Depends(get_db)):
+    """Cadastre retrofit path: cooling demand of the area year by year with and without retrofitting buildings."""
+    from .agent.kataster import run_path
+    try:
+        out = run_path(db, req.state, req.bbox, req.polygon)
+    except LookupError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    out["notes"] = [_clean_note(n) for n in out["notes"]]
+    return out
+
+
 class KatasterBuildingRequest(BaseModel):
     scenario: dict = {}
     lang: str = "de"
