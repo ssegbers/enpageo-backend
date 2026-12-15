@@ -460,6 +460,24 @@ MIN_CROWN_RADIUS_M = 0.5
 # Cooling demand (mock-up kWh/(m²·a) with scenario factors) and required capacity: see cooling.py
 COOLING_ANNUAL_EXPR = cooling.ANNUAL
 COOLING_CAPACITY_EXPR = cooling.CAPACITY
+# Base capacity (2025, no climate change, measures or setpoint change); same text as the index in
+# tools/kaelte/kaelteleistung_index.sql, so the planner can use it
+KW_BASE_EXPR = "(cb.kwh_std / NULLIF(cb.vlh_mean, 0))"
+
+
+def _base_prefilter(params: dict, sc: dict, base_expr: str, threshold, key: str) -> list[str]:
+    """Indexed pre-filter for a minimum cooling capacity/demand: the scenario value is the base value times the
+    climate factor times (measure factor, where measures apply), all positive, so base >= threshold / (climate ×
+    max(measure, 1)) keeps every match. The exact condition is added as well, so results stay the same. Not with
+    an own setpoint (its factor differs per building)."""
+    try:
+        c, m, t = float(params["c_cool"]), float(params["m_std"]), float(threshold)
+    except (KeyError, TypeError, ValueError):
+        return []
+    if sc.get("setpoint") is not None or c <= 0 or m <= 0 or t <= 0:
+        return []
+    params[key] = t / (c * max(m, 1.0)) * (1 - 1e-9)
+    return [f"{base_expr} >= CAST(:{key} AS numeric)"]
 # Building supplied by a detected chiller (assignment incl. moving it from car parks etc. to the heated neighbour)
 HAS_CHILLER_EXPR = "b.uuid = ANY(ARRAY(SELECT uuid FROM core_bldg.cooling_estimate_building))"
 FIND_BUILDINGS_SORT = {
@@ -846,6 +864,7 @@ def _execute_find_buildings(
                              data_center=data_center)
 
     if min_cooling_capacity_kw is not None:
+        conditions += _base_prefilter(params, sc, KW_BASE_EXPR, min_cooling_capacity_kw, "pre_min_cap")
         conditions.append(f"({COOLING_CAPACITY_EXPR}) >= :min_cooling_capacity_kw")
         params["min_cooling_capacity_kw"] = min_cooling_capacity_kw
     if max_cooling_capacity_kw is not None:
@@ -862,6 +881,7 @@ def _execute_find_buildings(
     if heat_vulnerable is not None:
         conditions.append(("" if heat_vulnerable else "NOT ") + "COALESCE(bcl.very_unfavourable OR bcl.vulnerable_area, false)")
     if min_cooling_demand is not None:
+        conditions += _base_prefilter(params, sc, "cb.kwh_std", min_cooling_demand, "pre_min_dem")
         conditions.append(f"({COOLING_ANNUAL_EXPR}) >= :min_cooling_demand")
         params["min_cooling_demand"] = min_cooling_demand
     if max_cooling_demand is not None:

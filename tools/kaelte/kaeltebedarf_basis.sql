@@ -48,6 +48,9 @@ WHERE h.scenario = '2025' AND h.ngf_m2 > 0;
 
 ALTER TABLE core_bldg.cooling_base_building ADD PRIMARY KEY (uuid);
 CREATE INDEX ON core_bldg.cooling_base_building (cooling_group);
+-- Vorfilter für Schwellenwerte (Regler): siehe kaelteleistung_index.sql
+CREATE INDEX cooling_base_building_kw_base_idx ON core_bldg.cooling_base_building ((kwh_std / NULLIF(vlh_mean, 0)));
+CREATE INDEX cooling_base_building_kwh_std_idx ON core_bldg.cooling_base_building (kwh_std);
 ANALYZE core_bldg.cooling_base_building;
 
 COMMENT ON TABLE core_bldg.cooling_base_building IS
