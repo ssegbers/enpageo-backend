@@ -27,6 +27,8 @@ STATEMENT_TIMEOUT_MS = 25000
 MAX_MAP_BUILDINGS = 40000
 # reasoning of qwen3 for writing queries: slower, but without it the queries were mostly wrong (test 15.12.2026)
 THINK = os.getenv("DIRECT_THINK", "1") == "1"
+# every answer of this condition, for the evaluation of the user study (relative to the backend's working directory)
+LOG_PATH = os.getenv("DIRECT_LOG", "benchmark/results/direct_answers.jsonl")
 
 ALLOWED_SCHEMAS = ("emc", "emp", "core_bldg", "core_base", "core_veg")
 # study answers, logins and system catalogues stay out of reach (on top of the read-only transaction)
@@ -295,6 +297,24 @@ def run_direct(db: Session, message: str, history: list[dict] | None = None, mod
                     view = _view(fr, want, "table")
             else:
                 view = _view(fr, want, typ)
-    return {"reply": reply, "geojson": geojson, "layer": layer, "frame": fr, "view": view,
-            "direct": {"queries": queries, "errors": [r.get("error") for r in results if "error" in r],
-                       "representation": want}}
+    out = {"reply": reply, "geojson": geojson, "layer": layer, "frame": fr, "view": view,
+           "direct": {"queries": queries, "errors": [r.get("error") for r in results if "error" in r],
+                      "representation": want}}
+    _log_answer(message, out, model)
+    return out
+
+
+def _log_answer(message: str, out: dict, model: str) -> None:
+    """The answers of this condition vary between participants: keep each one (question, queries, reply, the rows
+    shown) for the evaluation of the user study. No personal data: the study questions only."""
+    if not LOG_PATH:
+        return
+    try:
+        fr = out.get("frame") or {}
+        rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model, "question": message, "reply": out["reply"],
+               **out["direct"], "view": (out.get("view") or {}).get("type"), "rows": (fr.get("rows") or [])[:20]}
+        os.makedirs(os.path.dirname(LOG_PATH) or ".", exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+    except Exception as e:  # noqa: BLE001 - logging must never break an answer
+        log.warning("direct answer log failed: %r", e)
