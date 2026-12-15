@@ -4,7 +4,8 @@ The side panel sends its whole state (area, scenario, filters, layer, ranking); 
 calls the chat tools make (color_buildings for the map, one key-figure query, the ranking from the coloured values),
 so the cadastre and the chat give the same numbers. Proposal: Entwicklung_Kataster/
 Kataster_feste_Ansicht_Leiste_Vorschlag_2026-12-15.md (Gerüst = step 1: area, scenario, layer A1, filters usage /
-year / capacity, key figures, ranking; step 2: cooling units and urban climate)."""
+year / capacity, key figures, ranking; step 2: cooling units and urban climate; step 3: scenario comparison,
+cooling supply actual / full / full for one usage, building profile)."""
 from __future__ import annotations
 
 import json
@@ -14,10 +15,11 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from . import cooling
-from .analysis import (_BASE, CHILLER_COLOR_METRICS, CHILLER_GROUPS, METRICS, _area_sql, _filter_sql, color_buildings,
-                       cool_places, heat_stress_map)
+from .analysis import (_BASE, CHILLER_COLOR_METRICS, CHILLER_GROUPS, INDOOR_JOIN, METRICS, PASSIVE, PLACEHOLDER_NOTE,
+                       _area_sql, _filter_sql, _indoor_delta, color_buildings, cool_places, cooling_scenarios,
+                       heat_stress_map)
 from .frames import field, frame
-from .tools import (CHILLER_CAPACITY_NOTE, CHILLER_CLASS_LABEL, COOLING_ACTUAL_NOTE, _address_uuids, _build_search_geom_expr, district_condition,
+from .tools import (CHILLER_CAPACITY_NOTE, CHILLER_CLASS_LABEL, COOLING_ACTUAL_NOTE, OWNER_EXPR, _address_uuids, _build_search_geom_expr, district_condition,
                     resolve_place)
 
 # The map shows one main layer at a time (cesiumMap has one result layer); the panel's other map overlays (all
@@ -104,9 +106,10 @@ def resolve_area(db: Session, area: dict, polygon: dict | None) -> tuple[dict, d
         hit = _locate(db, q)
         if hit[0] == "address":
             notes.append(f"Adresse: {hit[2]}")
-            return {"address": q}, None, notes
+            # scope berlin: the address alone selects, not also the visible map section (bbox)
+            return {"address": q, "scope": "berlin"}, None, notes
         notes.append(f"Ort: {hit[2]}")
-        return {"place": q}, None, notes
+        return {"place": q, "scope": "berlin"}, None, notes
     if kind == "radius":
         q = (area.get("query") or "").strip()
         radius = _num(area.get("radius_m")) or 1000
@@ -173,7 +176,53 @@ def scenario_args(sc: dict) -> dict:
     return out
 
 
-def key_figures(db: Session, bbox: str | None, polygon: dict | None, args: dict) -> list[dict]:
+# Cooling supply (proposal ② "Kälteversorgung"), one definition for every electricity output of the cadastre:
+# actual = only the detected units (estimate), full = every building meets its demand with chillers (assumption),
+# full_for = full for one usage group, the actual units elsewhere
+SUPPLY_ACTUAL_ELEC = "COALESCE(cact.electricity_kwh_mean, 0)"
+SUPPLY_ACTUAL_POWER = "COALESCE(cact.capacity_kw_mean * cact.electricity_kwh_mean / NULLIF(cact.cooling_kwh_mean, 0), 0)"
+SUPPLY_LABEL = {"actual": "Ist (erkannte Anlagen)", "full": "Vollversorgung", "full_for": "Vollversorgung nur für"}
+SUPPLY_NOTE = ("Kälteversorgung: Ist = nur die im Luftbild erkannten Anlagen (Schätzung); Vollversorgung = jedes Gebäude "
+               "deckt seinen Kältebedarf (Annahme) mit Kompressionskälte, Strom = Bedarf / Leistungszahl je Nutzung; "
+               "Vollversorgung nur für eine Nutzung = diese voll, alle anderen wie heute. Elektrische Spitzenleistung "
+               "als Summe der Gebäude, ohne Gleichzeitigkeit.")
+
+
+def _usage_sql(db: Session, params: dict, usage: str | None) -> str | None:
+    """SQL condition of a quick usage group, its parameters renamed so they cannot clash with the filters'."""
+    group = USAGE_GROUPS.get(usage or "")
+    if not group:
+        return None
+    p: dict = {}
+    extra = {"data_center": True} if group.get("data_center") else {}
+    cond = _filter_sql(p, group.get("usage_zone_type"), None, None, db, group.get("building_function"), None, **extra)
+    for k in sorted(p, key=len, reverse=True):
+        cond = re.sub(rf":{k}\b", f":su_{k}", cond)
+        params[f"su_{k}"] = p[k]
+    return f"(true {cond})"
+
+
+def supply_exprs(db: Session, params: dict, supply: dict | None) -> tuple[str, str, str]:
+    """(annual electricity, electric peak power, label) of the chosen cooling supply."""
+    sup = supply or {}
+    mode = sup.get("mode") if sup.get("mode") in SUPPLY_LABEL else "actual"
+    if mode == "full":
+        return cooling.ELEC, cooling.POWER, SUPPLY_LABEL["full"]
+    cond = _usage_sql(db, params, sup.get("usage")) if mode == "full_for" else None
+    if cond is None:
+        return SUPPLY_ACTUAL_ELEC, SUPPLY_ACTUAL_POWER, SUPPLY_LABEL["actual"]
+    return (f"CASE WHEN {cond} THEN COALESCE({cooling.ELEC}, 0) ELSE {SUPPLY_ACTUAL_ELEC} END",
+            f"CASE WHEN {cond} THEN COALESCE({cooling.POWER}, 0) ELSE {SUPPLY_ACTUAL_POWER} END",
+            f"{SUPPLY_LABEL['full_for']} {USAGE_LABEL.get(sup.get('usage'), sup.get('usage'))}")
+
+
+USAGE_LABEL = {"wohnen": "Wohnen", "buero_verwaltung": "Büro und Verwaltung", "schulen_kitas": "Schulen und Kitas",
+               "hochschule": "Hochschulen", "krankenhaus": "Krankenhäuser", "pflege": "Pflegeheime",
+               "sensibel": "sensible Gebäude", "handel": "Handel", "produktion": "Produktion und Lager",
+               "rechenzentren": "Rechenzentren"}
+
+
+def key_figures(db: Session, bbox: str | None, polygon: dict | None, args: dict, supply: dict | None = None) -> list[dict]:
     """All key figures of the filtered buildings in one query."""
     a = dict(args)
     sc = cooling.scenario(a.pop("climate", None), a.pop("year", None), a.pop("measures", None), a.pop("setpoint", None))
@@ -184,7 +233,9 @@ def key_figures(db: Session, bbox: str | None, polygon: dict | None, args: dict)
     where_filter = _filter_sql(params, a.pop("usage_zone_type", None), a.pop("min_year_built", None),
                                a.pop("max_year_built", None), db, a.pop("building_function", None), None, **a)
     cols = ", ".join(f"{METRICS[k][0]} AS {k}" for k in KPIS if k != "building_count")
-    r = db.execute(text(f"SELECT COUNT(*) AS building_count, COUNT(cact.uuid) AS with_chiller, {cols} "
+    s_elec, s_power, s_label = supply_exprs(db, params, supply)
+    r = db.execute(text(f"SELECT COUNT(*) AS building_count, COUNT(cact.uuid) AS with_chiller, {cols}, "
+                        f"SUM({s_elec}) AS supply_elec, SUM({s_power}) AS supply_power "
                         f"{_BASE} {join} WHERE 1=1 {where_area} {where_filter}"), params).one()
     out = []
     for k in KPIS:
@@ -193,6 +244,11 @@ def key_figures(db: Session, bbox: str | None, polygon: dict | None, args: dict)
         out.append({"name": k, "label": f["label"], "unit": f.get("unit"), "value": round(float(v), 1) if v is not None else None})
     n = r.building_count or 0
     dem, act = r.cooling_demand, r.cooling_actual
+    out.append({"name": "supply_elec", "label": f"Kältestrom bei Versorgung: {s_label}", "unit": "kWh/a",
+                "value": round(float(r.supply_elec), 1) if r.supply_elec is not None else None, "group": "supply"})
+    out.append({"name": "supply_power", "label": f"elektrische Spitzenleistung (Summe) bei Versorgung: {s_label}",
+                "unit": "kW", "value": round(float(r.supply_power), 1) if r.supply_power is not None else None,
+                "group": "supply"})
     out.append({"name": "coverage", "label": "Deckungsgrad: bilanzierter Verbrauch der erkannten Anlagen je Kältebedarf",
                 "unit": "%", "value": round(100 * float(act) / float(dem), 1) if dem and act is not None else None})
     out.insert(1, {"name": "with_chiller", "label": "davon mit erkannter Kälteanlage", "unit": "Gebäude",
@@ -268,7 +324,7 @@ def _area_polygon(db: Session, args: dict, polygon: dict | None) -> tuple[dict |
     return None, args.get("districts"), args.get("scope")
 
 
-def _buildings(db: Session, layer: str, args: dict, bbox, search_polygon, top_n: int) -> dict:
+def _buildings(db: Session, layer: str, args: dict, bbox, search_polygon, top_n: int, supply: dict | None = None) -> dict:
     colored = color_buildings(db, bbox, search_polygon, metric=layer, **args)
     if "error" in colored:
         raise LookupError(colored["error"])
@@ -281,7 +337,7 @@ def _buildings(db: Session, layer: str, args: dict, bbox, search_polygon, top_n:
           "subtitle": r.get("building_function"), "value": r["value"],
           "lon": pos.get(r["bldg_uuid"], (None, None))[0], "lat": pos.get(r["bldg_uuid"], (None, None))[1]} for r in rows],
         value_field["label"], value_field.get("unit"), [s["id"] for s in fr["sources"]], fr.get("total"))
-    notes = list(fr.get("notes", []))
+    notes = list(fr.get("notes", [])) + [SUPPLY_NOTE]
     if layer in ("chiller_capacity", "electricity_cooling", "cooling_coverage"):
         notes.append(COOLING_ACTUAL_NOTE)
     if layer == "cooling_coverage":
@@ -293,7 +349,7 @@ def _buildings(db: Session, layer: str, args: dict, bbox, search_polygon, top_n:
         "layer": colored["layer"],
         "geojson": {**colored["geojson"], "color_by": None},
         "legend": {"label": value_field["label"], "unit": value_field.get("unit")},
-        "kpis": key_figures(db, bbox, search_polygon, args),
+        "kpis": key_figures(db, bbox, search_polygon, args, supply),
         "ranking": ranking,
         "notes": notes,
     }
@@ -461,8 +517,190 @@ def run_kataster(db: Session, state: dict, bbox: str | None, polygon: dict | Non
     elif layer in CLIMATE_LAYERS:
         out = _climate(db, layer, state.get("climate") or {}, area, area_args, bbox, search_polygon, top_n)
     else:
-        out = _buildings(db, layer if layer in BUILDING_LAYERS else "cooling_demand", args, bbox, search_polygon, top_n)
+        out = _buildings(db, layer if layer in BUILDING_LAYERS else "cooling_demand", args, bbox, search_polygon, top_n,
+                         (state.get("scenario") or {}).get("supply"))
     out["notes"] = notes + out["notes"]
     out["scenario"] = cooling.label(cooling.scenario(args.get("climate"), args.get("year"), args.get("measures"),
                                                      args.get("setpoint")))
     return out
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Step 3: scenario comparison (proposal ⑤ "Szenariovergleich", "Zeitverlauf") and building profile (⑥)
+# ------------------------------------------------------------------------------------------------------------
+COMPARE_BY = ("years", "climates", "measures", "setpoints", "supply")
+
+
+def run_compare(db: Session, state: dict, bbox: str | None, polygon: dict | None) -> dict:
+    """Compare scenarios for the panel's buildings (area + filters): years (one line per climate), climates, measures
+    (each alone and all together), set-points, all with cooling demand or electricity; or the cooling supply
+    (actual / full / full for one usage) with electricity and electric peak power."""
+    cmp_ = state.get("compare") or {}
+    by = cmp_.get("by") if cmp_.get("by") in COMPARE_BY else "years"
+    area_args, search_polygon, notes = resolve_area(db, state.get("area") or {}, polygon)
+    sc = scenario_args(state.get("scenario") or {})
+    flt = filter_args(state.get("filters") or {})
+    if by == "supply":
+        return _compare_supply(db, bbox, search_polygon, {**area_args, **sc, **flt},
+                               (state.get("scenario") or {}).get("supply") or {}, notes)
+    quantity = "electricity" if cmp_.get("quantity") == "electricity" else "demand"
+    if by == "measures":
+        sc["measures"] = []  # all measures, each alone and all together, against "without measures"
+    args = {**area_args, **flt}
+    if by == "years":
+        sc.pop("year", None)
+        if cmp_.get("all_climates", True):
+            sc.pop("climate", None)
+    fr = cooling_scenarios(db, bbox, search_polygon, compare=by, quantity=quantity, **sc, **args)
+    return {"by": by, "quantity": quantity, "kind": fr["kind"], "fields": fr["fields"], "rows": fr["rows"],
+            "notes": notes + fr.get("notes", []) + [cooling.DEMAND_NOTE]}
+
+
+def _compare_supply(db: Session, bbox, polygon, args: dict, supply: dict, notes: list[str]) -> dict:
+    a = dict(args)
+    sc = cooling.scenario(a.pop("climate", None), a.pop("year", None), a.pop("measures", None), a.pop("setpoint", None))
+    params: dict = {}
+    cooling.bind(db, params, sc)
+    join, where_area = _area_sql(params, bbox, polygon, a.pop("districts", None), a.pop("scope", None), False,
+                                 a.pop("postcodes", None))
+    where_filter = _filter_sql(params, a.pop("usage_zone_type", None), a.pop("min_year_built", None),
+                               a.pop("max_year_built", None), db, a.pop("building_function", None), None, **a)
+    variants = [("actual", {"mode": "actual"}), ("full", {"mode": "full"})]
+    if supply.get("mode") == "full_for" and supply.get("usage") in USAGE_GROUPS:
+        variants.insert(1, ("full_for", supply))
+    cols = []
+    labels = []
+    for k, (key, sup) in enumerate(variants):
+        e, p, label = supply_exprs(db, params, sup)
+        cols.append(f"SUM({e}) AS e{k}, SUM({p}) AS p{k}")
+        labels.append(label)
+    r = db.execute(text(f"SELECT {', '.join(cols)} {_BASE} {join} WHERE 1=1 {where_area} {where_filter}"), params).one()
+    rows = []
+    for k, label in enumerate(labels):
+        e, p = getattr(r, f"e{k}"), getattr(r, f"p{k}")
+        rows.append({"scenario": label, "value": round(float(e or 0) / 1000, 1),
+                     "power_kw": round(float(p or 0), 1)})
+    ref = rows[0]["value"]
+    for row in rows:
+        row["change_pct"] = round(100 * (row["value"] - ref) / ref, 1) if ref else None
+    fields = [field("scenario", "nominal", "Kälteversorgung"),
+              field("value", "quantitative", "Kältestrom", "MWh/a"),
+              field("power_kw", "quantitative", "elektrische Spitzenleistung (Summe)", "kW"),
+              field("change_pct", "quantitative", f"Änderung gegenüber {rows[0]['scenario']}", "%")]
+    return {"by": "supply", "quantity": "electricity", "kind": "aggregate", "fields": fields, "rows": rows,
+            "notes": notes + [SUPPLY_NOTE, cooling.note(sc), COOLING_ACTUAL_NOTE]}
+
+
+def _series(db: Session, base: dict, uuid: str) -> list[dict]:
+    """Cooling demand of one building 2025-2050 for every climate (MWh/a, min/std/max)."""
+    groups = db.execute(text("""
+        SELECT cb.measures_apply AS ma, cb.setpoint_base_c AS sb, cb.kwh_min AS s_min, cb.kwh_std AS s_std,
+               cb.kwh_max AS s_max, 1 AS n
+        FROM core_bldg.cooling_base_building cb WHERE cb.uuid = :u"""), {"u": uuid}).all()
+    if not groups:
+        return []
+    out = []
+    for cl in cooling.CLIMATES:
+        for y in range(2025, 2051, 5):
+            f = cooling.bind(db, {}, {**base, "climate": cl, "year": y})
+            out.append({"climate": cl, "year": y,
+                        **{b: round(cooling.total(groups, f, b) / 1000, 1) for b in ("min", "std", "max")}})
+    return out
+
+
+def _overheating(db: Session, base: dict, uuid: str, th: int = 30, nd: int = 10) -> list[dict]:
+    """Indoor overheating without cooling per measure combination (placeholder numbers, like indoor_overheating)."""
+    combos = [[]] + [[m] for m in cooling.MEASURES] + [PASSIVE, PASSIVE + ["sanierung"]]
+    out = []
+    for ms in combos:
+        params = {"th": th, "u": uuid, "d": _indoor_delta(db, {**base, "measures": ms})}
+        r = db.execute(text(f"""SELECT il.days_over AS days, il.hours_over_26 AS h26, il.max_op_c AS mx
+                                FROM emc.building b {INDOOR_JOIN} WHERE b.uuid = :u"""), params).first()
+        if r is None:
+            return []
+        if len(ms) >= len(PASSIVE):
+            name = "alle passiven Maßnahmen" + (" + Sanierung der Hülle" if "sanierung" in ms else "")
+        else:
+            name = " + ".join(cooling.MEASURE_LABEL[m] for m in ms) or "ohne Maßnahmen"
+        out.append({"measures": name, "days_over": r.days, "hours_over_26": r.h26,
+                    "max_op_c": round(float(r.mx), 1) if r.mx is not None else None,
+                    "natural_enough": (r.days or 0) <= nd})
+    return out
+
+
+def building_profile(db: Session, uuid: str, scenario_state: dict) -> dict:
+    """Everything the cadastre knows about one building, in the active scenario (proposal ⑥ Steckbrief)."""
+    sa = scenario_args(scenario_state or {})
+    sc = cooling.scenario(sa.get("climate"), sa.get("year"), sa.get("measures"), sa.get("setpoint"))
+    params: dict = {"u": uuid}
+    cooling.bind(db, params, sc)
+    r = db.execute(text(f"""
+        SELECT b.uuid, b.namlag, b.hnr, kg.gfk_name AS building_function, pb."PrimaryUsageZoneType" AS usage_zone_type,
+               pb."Year of construction" AS year_built, cb.age_class, cb.ngf_m2,
+               {OWNER_EXPR} AS owner, COALESCE(bm.is_baudenkmal, false) AS monument,
+               env.u_mean, env.u_wall, env.u_window, env.u_roof,
+               {cooling.ANNUAL} AS demand, {cooling.ANNUAL_MIN} AS demand_min, {cooling.ANNUAL_MAX} AS demand_max,
+               {cooling.ANNUAL} / NULLIF(cb.ngf_m2, 0) AS demand_specific,
+               {cooling.CAPACITY} AS capacity_kw, {cooling.POWER} AS power_kw,
+               {cooling.ELEC} AS elec, {cooling.ELEC_MIN} AS elec_min, {cooling.ELEC_MAX} AS elec_max,
+               cb.measures_apply,
+               cact.capacity_kw_mean AS chiller_kw, cact.capacity_kw_min AS chiller_kw_min, cact.capacity_kw_max AS chiller_kw_max,
+               cact.cooling_kwh_mean AS actual, cact.cooling_kwh_min AS actual_min, cact.cooling_kwh_max AS actual_max,
+               cact.electricity_kwh_mean AS actual_elec, cact.check_flags AS chiller_check,
+               pvp.potential_kwp AS pv_kwp, pvi.installed_kwp AS pv_installed_kwp,
+               e.cons_c2r2 AS heating, bcl.pet14h AS pet_14h, bcl.t2m04h AS t_air_04h,
+               dcb.names AS data_center,
+               (SELECT round(ST_Distance(n.area_geom, b.geom)) FROM core_base.cooling_network n
+                ORDER BY n.area_geom <-> b.geom LIMIT 1) AS net_dist,
+               (SELECT n.name FROM core_base.cooling_network n ORDER BY n.area_geom <-> b.geom LIMIT 1) AS net_name,
+               ST_X(ST_Transform(ST_PointOnSurface(b.geom), 4326)) AS lon, ST_Y(ST_Transform(ST_PointOnSurface(b.geom), 4326)) AS lat
+        {_BASE} WHERE b.uuid = :u"""), params).first()
+    if r is None:
+        raise LookupError("Gebäude nicht gefunden")
+    sim = db.execute(text("""SELECT yearly_cooling_kwh, specific_cooling_kwh_m2, peak_cooling_kw
+                             FROM core_bldg.v_cooling_simulated WHERE bldg_uuid = :u"""), {"u": uuid}).first()
+
+    def f(v, d=1):
+        return round(float(v), d) if v is not None else None
+
+    address = r.namlag if r.namlag and r.hnr and r.namlag.endswith(r.hnr) else \
+        " ".join(x for x in (r.namlag, r.hnr) if x) or None
+    # PV yield as a rough annual figure: 900 kWh per kWp (Berlin, roof potential, assumption)
+    pv_kwh = float(r.pv_kwp) * 900 if r.pv_kwp else None
+    notes = [cooling.note(sc), cooling.DEMAND_NOTE]
+    if not r.measures_apply:
+        notes.append("Prozesskälte (Rechenzentrum, Kühlhaus): Maßnahmen und Solltemperatur wirken hier nicht.")
+    if r.chiller_kw is not None:
+        notes.append(COOLING_ACTUAL_NOTE)
+    if pv_kwh:
+        notes.append("PV-Ertrag grob mit 900 kWh je kWp und Jahr (Annahme); nur Jahreswerte, ob PV die Kühlung "
+                     "tagsüber deckt, zeigt erst ein Lastgang.")
+    oh = _overheating(db, sc, uuid)
+    if oh:
+        notes.append(f"Überhitzung ohne Kühlung: Tage über 30 °C Raumtemperatur; „reicht“ = höchstens 10 Tage. "
+                     f"{PLACEHOLDER_NOTE}")
+    return {
+        "uuid": r.uuid, "lon": f(r.lon, 6), "lat": f(r.lat, 6),
+        "scenario": cooling.label(sc),
+        "master": {"address": address, "building_function": r.building_function, "usage_zone_type": r.usage_zone_type,
+                   "year_built": r.year_built, "age_class": r.age_class, "area_m2": f(r.ngf_m2, 0),
+                   "owner": r.owner, "monument": bool(r.monument), "data_center": r.data_center,
+                   "u_mean": f(r.u_mean, 2), "u_wall": f(r.u_wall, 2), "u_window": f(r.u_window, 2),
+                   "u_roof": f(r.u_roof, 2)},
+        "demand": {"annual": f(r.demand), "min": f(r.demand_min), "max": f(r.demand_max),
+                   "specific": f(r.demand_specific), "capacity_kw": f(r.capacity_kw), "power_kw": f(r.power_kw),
+                   "elec": f(r.elec), "elec_min": f(r.elec_min), "elec_max": f(r.elec_max)},
+        "series": _series(db, sc, uuid),
+        "overheating": oh,
+        "chiller": None if r.chiller_kw is None else {
+            "capacity_kw": f(r.chiller_kw), "capacity_min": f(r.chiller_kw_min), "capacity_max": f(r.chiller_kw_max),
+            "actual": f(r.actual), "actual_min": f(r.actual_min), "actual_max": f(r.actual_max),
+            "elec": f(r.actual_elec), "check": r.chiller_check},
+        "energy": {"pv_kwp": f(r.pv_kwp), "pv_kwh": f(pv_kwh, 0), "pv_installed_kwp": f(r.pv_installed_kwp),
+                   "heating": f(r.heating), "pet_14h": f(r.pet_14h), "t_air_04h": f(r.t_air_04h)},
+        "network": {"name": r.net_name, "distance_m": f(r.net_dist, 0)} if r.net_name else None,
+        "simulation": None if sim is None else {"annual": f(sim.yearly_cooling_kwh),
+                                                "specific": f(sim.specific_cooling_kwh_m2),
+                                                "peak_kw": f(sim.peak_cooling_kw)},
+        "notes": notes,
+    }

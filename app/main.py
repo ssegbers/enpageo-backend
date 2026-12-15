@@ -943,6 +943,35 @@ def kataster(req: KatasterRequest, db: Session = Depends(get_db)):
     return out
 
 
+@app.post("/api/kataster/compare")
+def kataster_compare(req: KatasterRequest, db: Session = Depends(get_db)):
+    """Cadastre scenario comparison: years, climates, measures, set-points or cooling supply for the panel's buildings."""
+    from .agent.kataster import run_compare
+    try:
+        out = run_compare(db, req.state, req.bbox, req.polygon)
+    except LookupError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    out["notes"] = [_clean_note(n) for n in out["notes"]]
+    return out
+
+
+class KatasterBuildingRequest(BaseModel):
+    scenario: dict = {}
+    lang: str = "de"
+
+
+@app.post("/api/kataster/building/{uuid}")
+def kataster_building(uuid: str, req: KatasterBuildingRequest, db: Session = Depends(get_db)):
+    """Cadastre building profile (Steckbrief) in the panel's active scenario."""
+    from .agent.kataster import building_profile
+    try:
+        out = building_profile(db, uuid, req.scenario)
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err))
+    out["notes"] = [_clean_note(n) for n in out["notes"]]
+    return out
+
+
 @app.post("/api/answer")
 def answer(req: AnswerRequest, db: Session = Depends(get_db)):
     """Run one chat tool directly and choose its presentation, without a language model.
