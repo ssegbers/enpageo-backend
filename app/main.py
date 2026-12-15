@@ -921,6 +921,28 @@ class AnswerRequest(BaseModel):
     lang: str = "de"
 
 
+class KatasterRequest(BaseModel):
+    state: dict = {}
+    bbox: str = "13.0,52.3,13.8,52.7"
+    polygon: dict | None = None
+    lang: str = "de"
+
+
+@app.post("/api/kataster")
+def kataster(req: KatasterRequest, db: Session = Depends(get_db)):
+    """Standardised cooling cadastre (?ansicht=kataster): the panel's fixed layers, filters and scenario, run
+    directly on the chat tools' functions, without a language model."""
+    from .agent.kataster import run_kataster
+    try:
+        out = run_kataster(db, req.state, req.bbox, req.polygon)
+    except LookupError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    out["ranking"] = localize(out["ranking"], req.lang)
+    out["geojson"] = localize_geojson(out["geojson"], req.lang)
+    out["notes"] = [_clean_note(n) for n in out["notes"]]
+    return out
+
+
 @app.post("/api/answer")
 def answer(req: AnswerRequest, db: Session = Depends(get_db)):
     """Run one chat tool directly and choose its presentation, without a language model.

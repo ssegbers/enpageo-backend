@@ -313,8 +313,23 @@ EXTRA_FILTER_PROPS = {
 
 def extra_conditions(params: dict, owner: str | None = None, new_building: bool | None = None,
                      has_pv: bool | None = None, min_pv_potential_kwp: float | None = None,
-                     data_center: bool | None = None, **_ignored) -> list[str]:
+                     data_center: bool | None = None, min_cooling_capacity_kw: float | None = None,
+                     max_cooling_capacity_kw: float | None = None, min_cooling_demand: float | None = None,
+                     max_cooling_demand: float | None = None, has_chiller: bool | None = None,
+                     **_ignored) -> list[str]:
+    # The cooling filters (capacity, demand, detected chiller) come from the cadastre panel (kataster.py) for the
+    # summarising tools; find_buildings sets them itself and does not pass them here. They need the scenario
+    # factors bound (cooling.bind) before the query runs.
     cond = []
+    for value, sql, key in ((min_cooling_capacity_kw, f"({cooling.CAPACITY}) >= :f_min_cap", "f_min_cap"),
+                            (max_cooling_capacity_kw, f"({cooling.CAPACITY}) <= :f_max_cap", "f_max_cap"),
+                            (min_cooling_demand, f"({cooling.ANNUAL}) >= :f_min_dem", "f_min_dem"),
+                            (max_cooling_demand, f"({cooling.ANNUAL}) <= :f_max_dem", "f_max_dem")):
+        if value is not None:
+            cond.append(sql)
+            params[key] = value
+    if has_chiller is not None:
+        cond.append(HAS_CHILLER_EXPR if has_chiller else f"NOT {HAS_CHILLER_EXPR}")
     if owner in OWNER_CLASSES:
         cond.append(OWNER_CLASSES[owner])
     if new_building is not None:
