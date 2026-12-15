@@ -708,6 +708,22 @@ def run_chat(db: Session, message: str, bbox: str, polygon: dict | None = None, 
     provider = os.getenv("CHAT_PROVIDER", "ollama").lower()
     t0 = time.time()
     _FRAME_CALL.set(None)
+    if chooser == "direct":
+        # third cadastre of the user study: the language model alone with SQL on the database (direct.py), no tools,
+        # no presentation rule and none of the text clean-ups below
+        from .direct import run_direct
+        used = model or OLLAMA_MODEL
+        try:
+            res = run_direct(db, message, history, used)
+        except Exception as e:  # noqa: BLE001 - connection errors and timeouts of the language model server
+            if type(e).__module__.split(".")[0] not in ("httpx", "httpcore"):
+                raise
+            log.warning("language model request failed: %r", e)
+            res = {"reply": "Das Sprachmodell hat nicht rechtzeitig geantwortet. Bitte schick die Frage noch einmal.",
+                   "geojson": None, "layer": None, "frame": None, "view": None}
+        res.update({"suggestion": None, "call": None, "controls": []})
+        res["meta"] = {"provider": "ollama", "model": used, "chooser": chooser, "seconds": round(time.time() - t0, 2)}
+        return res
     if provider == "anthropic":
         res = _run_chat_anthropic(db, message, bbox, polygon, history, lang, chooser)
         used = "anthropic"
