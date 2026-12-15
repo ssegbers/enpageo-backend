@@ -1015,9 +1015,13 @@ def answer(req: AnswerRequest, db: Session = Depends(get_db)):
     fr_out = localize(cooling.with_demand_note(fr), req.lang)
     if fr_out.get("notes"):  # no internal names in the panel notes, as in the chat
         fr_out = {**fr_out, "notes": [_clean_note(n) for n in fr_out["notes"]]}
+    from .agent.controls import controls_for, summary
     return {
         "frame": fr_out,
         "view": localize_view(choose(fr, req.chooser), req.lang),
         "geojson": localize_geojson(geojson, req.lang),
         "layer": layer,
+        # answer controls (?regler=1): the same rule as in the chat, and a short result line after a change
+        "controls": controls_for(req.tool, req.args, req.lang),
+        "summary": summary(fr, layer, req.lang, req.tool),
     }

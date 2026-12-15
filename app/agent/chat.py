@@ -3,12 +3,14 @@ import logging
 import os
 import re
 import time
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 import anthropic
 from sqlalchemy.orm import Session
 
 from . import analysis, cooling
+from .controls import controls_for
 from .i18n import localize, localize_geojson, localize_view, tr
 from .presentation import MODEL_SYSTEM_PROMPT, choose, describe_frame, parse_choice
 from .tools import TOOLS, execute_tool, to_openai_tools
@@ -26,6 +28,9 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:30b")
 OLLAMA_CLIENT_CERT = os.getenv("OLLAMA_CLIENT_CERT")
 OLLAMA_CLIENT_KEY = os.getenv("OLLAMA_CLIENT_KEY")
 MAX_TOOL_ROUNDS = 4
+
+# the tool call whose result frame the answer shows (for the answer controls, ?regler=1): set per chat request
+_FRAME_CALL: ContextVar[dict | None] = ContextVar("_FRAME_CALL", default=None)
 
 SYSTEM_PROMPT = """Du bist ein Assistent für eine interaktive Karte von Berliner Gebäuden und Bäumen (Enpageo).
 Du kannst Gebäude im aktuell sichtbaren Kartenausschnitt nach Kriterien wie Nutzungstyp, Gebäudefunktion (ALKIS), \
@@ -487,7 +492,10 @@ def _safe_execute(name: str, tool_input, db: Session, bbox: str, polygon: dict |
     try:
         if isinstance(tool_input, str):
             tool_input = json.loads(tool_input or "{}")
-        return execute_tool(name, tool_input or {}, db, bbox, polygon)
+        result = execute_tool(name, tool_input or {}, db, bbox, polygon)
+        if isinstance(result, dict) and (result.get("frame") or "kind" in result):
+            _FRAME_CALL.set({"tool": name, "args": dict(tool_input or {})})
+        return result
     except Exception as e:  # noqa: BLE001 - any tool failure is reported to the model
         log.exception("tool %s failed with %r", name, tool_input)
         try:
@@ -699,6 +707,7 @@ def run_chat(db: Session, message: str, bbox: str, polygon: dict | None = None, 
     model, chooser, seconds) so benchmark runs can be logged from the response alone."""
     provider = os.getenv("CHAT_PROVIDER", "ollama").lower()
     t0 = time.time()
+    _FRAME_CALL.set(None)
     if provider == "anthropic":
         res = _run_chat_anthropic(db, message, bbox, polygon, history, lang, chooser)
         used = "anthropic"
@@ -751,4 +760,8 @@ def run_chat(db: Session, message: str, bbox: str, polygon: dict | None = None, 
         total = fr.get("total")
         res["view"] = {**view, "title": f"{title} ({total})" if fr.get("kind") == "features" and total else title}
     res["meta"] = {"provider": provider, "model": used, "chooser": chooser, "seconds": round(time.time() - t0, 2)}
+    # answer controls (shown only with ?regler=1, never in the study's fixed condition)
+    call = _FRAME_CALL.get() if res.get("frame") and chooser != "map_table" else None
+    res["call"] = {**call, "bbox": bbox, "polygon": polygon} if call else None
+    res["controls"] = controls_for(call["tool"], call["args"], lang) if call else []
     return res
