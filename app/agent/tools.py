@@ -1072,7 +1072,7 @@ def _execute_find_buildings(
                "owner": owner, "new_building": new_building, "has_pv": has_pv,
                "min_pv_potential_kwp": min_pv_potential_kwp, "data_center": data_center, **sc,
                "min_pet_14h": min_pet_14h, "heat_vulnerable": heat_vulnerable, "address": address, "place": place},
-        notes=notes + [cooling.note(sc), "Benötigte Kälteleistung = Kältebedarf / Volllaststunden der Nutzung (Annahme).",
+        notes=notes + [cooling.note(sc), cooling.CAPACITY_NOTE,
                        ENVELOPE_NOTE, CLIMATE_NOTE]
               + ([cooling.ACTUAL_NOTE] if any(f["properties"]["cooling_actual_kwh"] for f in features) else []),
     )

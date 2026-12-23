@@ -1,7 +1,8 @@
-"""Cooling demand for the chat tools: the mock-up per building function and age class (kWh/(m²·a)) with climate,
-measure and setpoint factors, the same arithmetic as core_bldg.f_building_demand.
+"""Cooling demand for the chat tools: the building simulation of Berlin (SimStadt + EnergyPlus, weather year 2024), where
+it has a plausible result, else the estimate per building function and age class; with climate, measure and setpoint
+factors, the same arithmetic as core_bldg.f_building_demand. cb.source says which (tools/simstadt_berlin).
 
-Every tool reads core_bldg.cooling_base_building (alias cb: demand 2025 without climate change, measures or setpoint
+Every tool reads core_bldg.cooling_base_building (alias cb: demand without climate change, measures or setpoint
 change) and scales it with the factors of the requested scenario, bound as query parameters. Without details in the
 question the standard scenario applies: medium climate change, 2030, setpoint per building function, external window
 shading, no night ventilation.
@@ -55,9 +56,11 @@ def demand_expr(bound: str = "std") -> str:
 ANNUAL = demand_expr("std")
 ANNUAL_MIN = demand_expr("min")
 ANNUAL_MAX = demand_expr("max")
-# Required cooling capacity in kW: demand / full-load hours of the usage group (assumption, no oversizing)
+# Required cooling capacity in kW: demand / full-load hours (simulated buildings: demand / simulated peak load, so the
+# base case gives that peak load; else hours of the usage group, assumption; no oversizing)
 CAPACITY = f"({ANNUAL} / NULLIF(cb.vlh_mean, 0))"
-AREA = "cb.ngf_m2"
+# Reference area of the specific demand: SimStadt area (about 0.33 m² per m³ building volume), else net floor area
+AREA = "cb.ref_area_m2"
 # Electricity if the demand is met by compression chillers: demand / EER of the usage group (assumption).
 # The low bound pairs the low demand with the high EER and vice versa.
 ELEC = f"({ANNUAL} / NULLIF(cb.eer_mean, 0))"
@@ -134,10 +137,16 @@ def label(sc: dict) -> str:
     return ", ".join(parts)
 
 
+# What the cooling values are based on; i18n.py translates both
+BASIS = ("Grundlage: Gebäudesimulation Berlin 2024 (SimStadt + EnergyPlus), für Gebäude ohne plausibles "
+         "Simulationsergebnis Kennwerte; Klima-, Maßnahmen- und Sollwertfaktoren sind Annahmen.")
+CAPACITY_NOTE = ("Benötigte Kälteleistung = simulierte Kühllast 2024, mit den Szenariofaktoren skaliert; ohne "
+                 "Simulationsergebnis Kältebedarf / Volllaststunden der Nutzung (Annahme).")
+
+
 def note(sc: dict) -> str:
     kind = "Standardszenario" if is_standard(sc) else "Szenario"
-    return (f"Kältebedarf: {kind} {label(sc)}. Annahmen (kWh/(m²·a) je Gebäudefunktion und Baualter mit "
-            "Korrekturfaktoren), keine Simulation.")
+    return f"Kältebedarf: {kind} {label(sc)}. {BASIS}"
 
 
 ACTUAL_NOTE = ("Bilanzierter Kälteenergieverbrauch = Schätzung aus der installierten Kälteleistung erkannter "

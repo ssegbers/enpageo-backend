@@ -660,11 +660,11 @@ def building_profile(db: Session, uuid: str, scenario_state: dict) -> dict:
     cooling.bind(db, params, sc)
     r = db.execute(text(f"""
         SELECT b.uuid, b.namlag, b.hnr, kg.gfk_name AS building_function, pb."PrimaryUsageZoneType" AS usage_zone_type,
-               pb."Year of construction" AS year_built, cb.age_class, cb.ngf_m2,
+               pb."Year of construction" AS year_built, cb.age_class, cb.ngf_m2, cb.source AS cooling_source,
                {OWNER_EXPR} AS owner, COALESCE(bm.is_baudenkmal, false) AS monument,
                env.u_mean, env.u_wall, env.u_window, env.u_roof,
                {cooling.ANNUAL} AS demand, {cooling.ANNUAL_MIN} AS demand_min, {cooling.ANNUAL_MAX} AS demand_max,
-               {cooling.ANNUAL} / NULLIF(cb.ngf_m2, 0) AS demand_specific,
+               {cooling.ANNUAL} / NULLIF({cooling.AREA}, 0) AS demand_specific,
                {cooling.CAPACITY} AS capacity_kw, {cooling.POWER} AS power_kw,
                {cooling.ELEC} AS elec, {cooling.ELEC_MIN} AS elec_min, {cooling.ELEC_MAX} AS elec_max,
                cb.measures_apply,
@@ -711,7 +711,7 @@ def building_profile(db: Session, uuid: str, scenario_state: dict) -> dict:
                    "owner": r.owner, "monument": bool(r.monument), "data_center": r.data_center,
                    "u_mean": f(r.u_mean, 2), "u_wall": f(r.u_wall, 2), "u_window": f(r.u_window, 2),
                    "u_roof": f(r.u_roof, 2)},
-        "demand": {"annual": f(r.demand), "min": f(r.demand_min), "max": f(r.demand_max),
+        "demand": {"source": r.cooling_source, "annual": f(r.demand), "min": f(r.demand_min), "max": f(r.demand_max),
                    "specific": f(r.demand_specific), "capacity_kw": f(r.capacity_kw), "power_kw": f(r.power_kw),
                    "elec": f(r.elec), "elec_min": f(r.elec_min), "elec_max": f(r.elec_max)},
         "series": _series(db, sc, uuid),

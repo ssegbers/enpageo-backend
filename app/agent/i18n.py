@@ -8,10 +8,17 @@ Usage types mirror website src/lib/cesiumMap/usage.ts.
 import copy
 import re
 
+from . import cooling
+
 def _num_en(s: str) -> str:
     """German number format (1.234,5) to English (1,234.5)."""
     return s.replace(".", "\0").replace(",", ".").replace("\0", ",")
 
+
+# English for cooling.BASIS, which ends most notes about cooling demand
+_BASIS_RE = re.escape(cooling.BASIS)
+_BASIS_EN = ("Basis: building simulation of Berlin 2024 (SimStadt + EnergyPlus), benchmark values for buildings without a "
+             "plausible simulation result; climate, measure and set-point factors are assumptions.")
 
 EXACT = {
     # simulated cooling demand (HfT Stuttgart, SimStadt + EnergyPlus)
@@ -185,8 +192,9 @@ EXACT = {
     "installierte Kälteleistung erkannter Anlagen": "Installed capacity of detected units",
     "Gebäude mit erkannter Anlage": "Buildings with detected unit",
     "Kältebedarf ohne die Maßnahmen": "Cooling demand without the measures",
-    "Benötigte Kälteleistung = Kältebedarf / Volllaststunden der Nutzung (Annahme).":
-        "Required cooling capacity = cooling demand / full-load hours of the usage (assumption).",
+    cooling.CAPACITY_NOTE:
+        "Required cooling capacity = simulated peak cooling load 2024, scaled with the scenario factors; without a "
+        "simulation result cooling demand / full-load hours of the usage (assumption).",
     "Die Monatsverteilung ist eine pauschale Annahme (Mai–September), für alle Nutzungsarten gleich.":
         "The monthly split is a flat assumption (May-September), the same for all usage types.",
     "Kälteverbrauch = Schätzung aus der installierten Leistung erkannter Kälteanlagen (Luftbild) mit Volllaststunden, nur für Gebäude mit erkannter Anlage; Abgleich zum Kältebedarf, große Unsicherheit.":
@@ -196,8 +204,10 @@ EXACT = {
     "Wärmebedarf (KWW)": "Heat demand (KWW)",
     "Wärmebedarf (EnergyMap)": "Heat demand (EnergyMap)",
     "Abschnittslänge": "Section length",
-    "Kältebedarf-Mockup je Gebäudefunktion und Baualtersklasse (Annahme)":
-        "Cooling demand mock-up per building function and age class (assumption)",
+    "Kältebedarf: Gebäudesimulation 2024, sonst Kennwerte; Szenariofaktoren (Annahme)":
+        "Cooling demand: building simulation 2024, else benchmark values; scenario factors (assumption)",
+    "simulierter Kältebedarf (wenn Solltemperaturen eingehalten), ganz Berlin 2024 (SimStadt + EnergyPlus)":
+        "Simulated cooling demand (if set-point temperatures are kept), all of Berlin 2024 (SimStadt + EnergyPlus)",
     "ALKIS-Gebäudefunktion (GFK)": "ALKIS building function (GFK)",
     "Wärmebedarf nach KWW-Technikkatalog Wärmeplanung (08-2026, V1.1), Stand 2025":
         "Heat demand after the KWW heat-planning technology catalogue (08-2026, v1.1), 2025",
@@ -335,6 +345,8 @@ EXACT = {
     "Simulierte Klimaszenarien und Zukunftsjahre": "Simulated climate scenarios and future years",
     "Simulierte Wirkungen von Maßnahmen und Sanierungen auf den Kältebedarf":
         "Simulated effects of measures and retrofits on cooling demand",
+    "Kommen aus der Simulation im Projekt; für das Wetterjahr 2024 ist ganz Berlin simuliert, Szenarien rechnen darauf mit angenommenen Faktoren (building_scenario_demand)":
+        "Will come from the simulation in the project; all of Berlin is simulated for the weather year 2024, scenarios scale it with assumed factors",
     "Kommen aus der Simulation im Projekt; Annahmen (Mockup) je Gebäude gibt es schon (building_scenario_demand)":
         "Will come from the simulation in the project; assumptions (mock-up) per building are already available",
     "Kommen aus der Simulation im Projekt; Annahmen (Mockup) für Verschattung und Lüftung gibt es schon (building_scenario_demand)":
@@ -452,10 +464,10 @@ PATTERNS = [
     (re.compile(r"^Maßnahmen: (.+)\. Wirkungen multiplizieren sich; Kühlhäuser und Rechenzentren ausgenommen\.$"),
      lambda m: f"Measures: {_measures_en(m.group(1))}. Effects multiply; cold stores and data centres excluded."),
     (re.compile(r"^(.+) – (min|max)$"), lambda m: f"{tr(m.group(1))} – {m.group(2)}"),
-    (re.compile(r"^Entwicklung (\d{4})–(\d{4}); sonst wie (.+)\. Annahmen, keine Simulation\.$"),
-     lambda m: f"Development {m.group(1)}–{m.group(2)}; otherwise {_scenario_en(m.group(3))}. Assumptions, not a simulation."),
-    (re.compile(r"^Sonst wie (.+)\. Annahmen, keine Simulation\.$"),
-     lambda m: f"Otherwise {_scenario_en(m.group(1))}. Assumptions, not a simulation."),
+    (re.compile(r"^Entwicklung (\d{4})–(\d{4}); sonst wie (.+)\. " + _BASIS_RE + r"$"),
+     lambda m: f"Development {m.group(1)}–{m.group(2)}; otherwise {_scenario_en(m.group(3))}. {_BASIS_EN}"),
+    (re.compile(r"^Sonst wie (.+)\. " + _BASIS_RE + r"$"),
+     lambda m: f"Otherwise {_scenario_en(m.group(1))}. {_BASIS_EN}"),
     (re.compile(r"^Abgleich: Kältestrom erkannter Anlagen heute ([\d.]+) MWh/a an (\d+) Gebäuden\.$"),
      lambda m: f"Cross-check: cooling electricity of detected units today {m.group(1).replace('.', ',')} MWh/a in {m.group(2)} buildings."),
     (re.compile(r"^Abgleich: bilanzierter Kälteenergieverbrauch erkannter Anlagen heute ([\d.]+) MWh/a an (\d+) Gebäuden\.$"),
@@ -474,10 +486,10 @@ PATTERNS = [
      lambda m: f"Unsupported input ignored: {m.group(1)}; the search used the drawn area or the visible map view."),
     (re.compile(r"^(\d+) von (\d+) Anlagen eingefärbt( \(größte nach Leistung\))?\.$"),
      lambda m: f"{m.group(1)} of {m.group(2)} units coloured{' (largest by capacity)' if m.group(3) else ''}."),
-    (re.compile(r"^Simulierter Kältebedarf \(wenn Solltemperaturen eingehalten\): (.+), SimStadt \+ EnergyPlus, Wetterjahr (.+); bisher nur für das Gebiet (.+) "
-                r"\((\d+) Gebäude\)\.$"),
-     lambda m: f"Simulated cooling demand (if set-point temperatures are kept): {m.group(1)}, SimStadt + EnergyPlus, weather year {m.group(2)}; so far only "
-               f"for the area {m.group(3)} ({m.group(4)} buildings)."),
+    (re.compile(r"^Simulierter Kältebedarf \(wenn Solltemperaturen eingehalten\): SimStadt \+ EnergyPlus, Wetterjahr 2024, ganz "
+                r"Berlin \((\d+) Gebäude mit plausiblem Ergebnis\); Bezugsfläche aus dem Gebäudevolumen, keine Nettogrundfläche\.$"),
+     lambda m: "Simulated cooling demand (if set-point temperatures are kept): SimStadt + EnergyPlus, weather year 2024, all of "
+               f"Berlin ({m.group(1)} buildings with a plausible result); reference area from the building volume, not net floor area."),
     (re.compile(r"^Gesamt (\d+) Gebäude: simuliert ([\d.,]+) MWh/a \(([\d.,]+) kWh/\(m²·a\) bezogen auf die beheizte "
                 r"Fläche\), Kühllast ([\d.,]+) kW, ([\d.,]+) Volllaststunden; Kennwert-Annahme für dieselben Gebäude "
                 r"([\d.,]+) MWh/a\.$"),
@@ -488,23 +500,21 @@ PATTERNS = [
      lambda m: _measures_en(m.group(1))),
     (re.compile(r"^(Adresse|Ort) aufgelöst als: (.+)$"),
      lambda m: f"{'Address' if m.group(1) == 'Adresse' else 'Place'} resolved as: {m.group(2)}"),
-    (re.compile(r"^Kältebedarf: (Standardszenario|Szenario) (.+)\. Annahmen \(kWh/\(m²·a\) je Gebäudefunktion und "
-                r"Baualter mit Korrekturfaktoren\), keine Simulation\.$"),
+    (re.compile(r"^Kältebedarf: (Standardszenario|Szenario) (.+)\. " + _BASIS_RE + r"$"),
      lambda m: f"Cooling demand: {'standard scenario' if m.group(1) == 'Standardszenario' else 'scenario'} "
-               f"{_scenario_en(m.group(2))}. Assumptions (kWh/(m²·a) per building function and age class with "
-               "correction factors), not a simulation."),
-    (re.compile(r"^Ohne die Maßnahmen: (.+)\. Mit: (.+)\. Annahmen, keine Simulation\.$"),
+               f"{_scenario_en(m.group(2))}. {_BASIS_EN}"),
+    (re.compile(r"^Ohne die Maßnahmen: (.+)\. Mit: (.+)\. " + _BASIS_RE + r"$"),
      lambda m: f"Without the measures: {_scenario_en(m.group(1))}. With: {_scenario_en(m.group(2))}. "
-               "Assumptions, not a simulation."),
+               f"{_BASIS_EN}"),
     (re.compile(r"^Maßnahmen: (.+)\. Wirkungen multiplizieren sich\.$"),
      lambda m: f"Measures: {_measures_en(m.group(1))}. Effects multiply."),
     (re.compile(r"^Median im Gebiet (\d+) kWh/\(m·a\), Gesamtmittel (\d+) kWh/\(m·a\)\.$"),
      lambda m: f"Median in the area {m.group(1)} kWh/(m·a), overall mean {m.group(2)} kWh/(m·a)."),
     (re.compile(r"^Je höher die Liniendichte, desto günstiger für ein Netz; eine Wirtschaftlichkeitsprüfung ersetzt "
-                r"das nicht\.( Kältewerte sind Annahmen \(Mockup\), keine Simulation\.| Wärme nach EnergyMap-Werten "
+                r"das nicht\.( Kältewerte: Gebäudesimulation 2024, sonst Kennwerte\.| Wärme nach EnergyMap-Werten "
                 r"\(Heizung \+ Warmwasser\)\.)$"),
      lambda m: "The higher the line density, the more favourable for a network; it does not replace an economic "
-               "assessment." + (" Cooling values are assumptions (mock-up), not a simulation." if "Kälte" in m.group(1)
+               "assessment." + (" Cooling values: building simulation 2024, else benchmark values." if "Kälte" in m.group(1)
                                 else " Heat from EnergyMap values (heating + hot water).")),
     (re.compile(r"^Fehlt noch: (.+)\.$"), lambda m: _missing(m.group(1))),
     (re.compile(r"^Gebäudedaten für (.+)$"), lambda m: f"Building data for {m.group(1)}"),

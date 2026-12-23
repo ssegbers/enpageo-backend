@@ -658,10 +658,10 @@ TOOLS = [
     {
         "name": "simulated_cooling",
         "description": (
-            "Simulated cooling demand (HfT Stuttgart, SimStadt + EnergyPlus building simulation, weather year 2025) of "
+            "Simulated cooling demand (SimStadt + EnergyPlus building simulation of all of Berlin, weather year 2024) of "
             "the buildings in the area, per building function or construction period: annual demand, specific demand, "
             "peak cooling load, full-load hours, next to the assumption-based estimate for the same buildings; the "
-            "buildings coloured on the map. So far only for one case study area in Berlin-Charlottenburg. Use for "
+            "buildings coloured on the map. Without scenario factors. Use for "
             "'simulierter Kältebedarf', 'Simulationsergebnisse', 'Kühllast', 'wie gut passt die Annahme zur Simulation'."
         ),
         "input_schema": SIMULATED_COOLING_SCHEMA,
@@ -782,9 +782,9 @@ TOOLS = [
 
 MISSING = {
     "climate_scenarios": ("Simulierte Klimaszenarien und Zukunftsjahre",
-                          "kommen aus der Simulation im Projekt; Annahmen (Mockup) je Gebäude gibt es schon (building_scenario_demand)"),
+                          "kommen aus der Simulation im Projekt; für das Wetterjahr 2024 ist ganz Berlin simuliert, Szenarien rechnen darauf mit angenommenen Faktoren (building_scenario_demand)"),
     "measures": ("Simulierte Wirkungen von Maßnahmen und Sanierungen auf den Kältebedarf",
-                 "kommen aus der Simulation im Projekt; Annahmen (Mockup) für Verschattung, Lüftung, Fenstertausch und Sanierung gibt es schon (building_scenario_demand, cooling_scenarios), Straßenbäume als Platzhalter (street_trees_scenario); Dach- und Fassadenbegrünung fehlen noch"),
+                 "kommen aus der Simulation im Projekt; angenommene Faktoren für Verschattung, Lüftung, Fenstertausch und Sanierung gibt es schon (building_scenario_demand, cooling_scenarios), Straßenbäume als Platzhalter (street_trees_scenario); Dach- und Fassadenbegrünung fehlen noch"),
     "indoor_temperature": ("Simulierte Innenraumtemperaturen und Überhitzungsstunden", "kommen aus der Simulation im Projekt; eine Platzhalter-Schätzung gibt es (indoor_overheating)"),
     "outdoor_heat": ("Wärmebelastung im Außenraum für künftige Jahre und Klimaszenarien",
                      "sind noch nicht im Datenbestand; den Ist-Zustand (Klimamodell 2022) gibt es (heat_stress_map, cool_places)"),
@@ -940,7 +940,7 @@ def aggregate_buildings(db: Session, bbox: str | None, polygon: dict | None = No
                      + (["Kältestrom = Kältebedarf / Leistungszahl der Kälteerzeugung je Nutzung (luftgekühlt 2,7, "
                          "wassergekühlt 3,9; Annahme), wenn der ganze Bedarf mit Kälteanlagen gedeckt wird."]
                         if metric in ("electricity_demand_cooling", "electric_power_cooling", "waste_heat_demand") else [])
-                     + (["Benötigte Kälteleistung = Kältebedarf / Volllaststunden der Nutzung (Annahme)."]
+                     + ([cooling.CAPACITY_NOTE]
                         if metric in ("cooling_capacity", "electric_power_cooling") else [])
                      + (["Elektrische Leistung = benötigte Kälteleistung / Leistungszahl: Leistungsaufnahme bei Volllast (Auslegung), kein Durchschnitt über das Jahr."] if metric == "electric_power_cooling" else []))
     if not group_by:
@@ -1023,7 +1023,7 @@ def monthly_profile(db: Session, bbox: str | None, polygon: dict | None = None, 
     where_filter = _filter_sql(params, usage_zone_type, min_year_built, max_year_built, db, building_function,
                                process_heat, **extra)
     gkey = GROUPS[group_by][0] if group_by in ("usage_type", "district") else "'gesamt'"
-    # monthly shares: the generic profile per usage type (May-September), applied to the annual mock-up demand
+    # monthly shares: the simulated profile 2024 per usage type, applied to the annual demand
     months = ", ".join(f"SUM({cooling.ANNUAL} * COALESCE(ucp.pct_{m:02d}, 0) / 100) AS m{m}" for m in range(1, 13))
     rows = db.execute(text(f"""
         SELECT {gkey} AS g, {months}, SUM({cooling.ANNUAL}) AS annual
@@ -1177,7 +1177,7 @@ def cooling_scenarios(db: Session, bbox: str | None, polygon: dict | None = None
             + [field("value", "quantitative", label, "MWh/a"), field("value_min", "quantitative", "min", "MWh/a"),
                field("value_max", "quantitative", "max", "MWh/a")]
         kind = "series"
-        notes.append(f"Entwicklung {yrs[0]}–{yrs[-1]}; sonst wie {cooling.label(base).split(', ', 2)[2]}. Annahmen, keine Simulation.")
+        notes.append(f"Entwicklung {yrs[0]}–{yrs[-1]}; sonst wie {cooling.label(base).split(', ', 2)[2]}. {cooling.BASIS}")
     else:
         if compare == "climates":
             scs = [(cooling.CLIMATES[c], {**base, "climate": c}) for c in cooling.CLIMATES]
@@ -1208,7 +1208,7 @@ def cooling_scenarios(db: Session, bbox: str | None, polygon: dict | None = None
                   field("value_max", "quantitative", "max", "MWh/a"),
                   field("change_pct", "quantitative", f"Änderung gegenüber {rows[0]['scenario']}", "%")]
         kind = "aggregate"
-        notes.append(f"Sonst wie {cooling.label(base)}. Annahmen, keine Simulation.")
+        notes.append(f"Sonst wie {cooling.label(base)}. {cooling.BASIS}")
     if quantity == "electricity":
         notes.append("Kältestrom = Kältebedarf / Leistungszahl der Kälteerzeugung je Nutzung (luftgekühlt 2,7, "
                      "wassergekühlt 3,9; Annahme), wenn der ganze Bedarf mit Kälteanlagen gedeckt wird.")
@@ -1275,16 +1275,14 @@ def color_buildings(db: Session, bbox: str | None, polygon: dict | None = None, 
                                              "p10": q(0.1), "p90": q(0.9), "highest": top[:5], "notes": notes}}
 
 
+MAX_SIMULATED_COLOURED = 20000
+
+
 def simulated_notes(db: Session) -> list[str]:
-    """Where the simulated cooling demand comes from and where it exists (latest run)."""
-    run = db.execute(text("""
-        SELECT r.label, r.weather, r.provider, r.method,
-               (SELECT count(DISTINCT s.bldg_uuid) FROM core_bldg.cooling_simulated_building s WHERE s.run_id = r.run_id) AS n
-        FROM core_bldg.simulation_run r ORDER BY r.run_id DESC LIMIT 1""")).first()
-    if not run:
-        return ["Simulierter Kältebedarf liegt noch für kein Gebiet vor."]
-    return [f"Simulierter Kältebedarf (wenn Solltemperaturen eingehalten): {run.provider}, {run.method}, Wetterjahr {run.weather}; bisher nur für "
-            f"das Gebiet {run.label} ({run.n} Gebäude)."]
+    """Where the simulated cooling demand comes from and how many buildings it covers."""
+    n = db.execute(text("SELECT count(*) FROM core_bldg.building_simulation_2024 WHERE plausible")).scalar()
+    return ["Simulierter Kältebedarf (wenn Solltemperaturen eingehalten): SimStadt + EnergyPlus, Wetterjahr 2024, ganz "
+            f"Berlin ({n} Gebäude mit plausiblem Ergebnis); Bezugsfläche aus dem Gebäudevolumen, keine Nettogrundfläche."]
 
 
 def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None, *, group_by: str = "building_function",
@@ -1293,25 +1291,26 @@ def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None
     the assumption-based estimate (2025, no measures) for the same buildings; the buildings coloured on the map."""
     grp_sql, grp_field = SIMULATED_GROUPS.get(group_by, SIMULATED_GROUPS["building_function"])
     params: dict = {}
-    cooling.bind(db, params, cooling.scenario(None, 2025, [], None))
-    join, where_area = ("", "") if whole_case_study else _area_sql(params, bbox, polygon, None, None, False)
+    if whole_case_study:
+        join, where_area = "", (" AND ST_Intersects(b.geom, (SELECT region FROM core_bldg.simulation_run "
+                                "WHERE name = 'fallstudie_ernst_reuter_platz_2025'))")
+    else:
+        join, where_area = _area_sql(params, bbox, polygon, None, None, False)
+    kw = " LEFT JOIN core_bldg.cooling_base_building_kennwert kw ON kw.uuid = b.uuid "
     notes = simulated_notes(db)
 
     def run(join, where_area):
         groups = db.execute(text(f"""
             SELECT {grp_sql} AS g, count(*) AS n, sum(csim.yearly_cooling_kwh) AS sim, sum(csim.heated_area_m2) AS area,
-                   sum(csim.peak_cooling_kw) AS peak, sum({cooling.ANNUAL}) AS est
-            {_BASE_SIM} {join} WHERE csim.bldg_uuid IS NOT NULL {where_area}
+                   sum(csim.peak_cooling_kw) AS peak, sum(kw.kwh_std) AS est
+            {_BASE_SIM} {kw} {join} WHERE csim.bldg_uuid IS NOT NULL {where_area}
             GROUP BY 1 ORDER BY sim DESC"""), params).all()
         values = db.execute(text(f"""
             SELECT b.uuid, csim.yearly_cooling_kwh AS v {_BASE_SIM} {join}
-            WHERE csim.bldg_uuid IS NOT NULL {where_area}"""), params).all()
+            WHERE csim.bldg_uuid IS NOT NULL {where_area} ORDER BY v DESC LIMIT {MAX_SIMULATED_COLOURED}"""), params).all()
         return groups, values
 
     groups, values = run(join, where_area)
-    if not groups and not whole_case_study:
-        notes.append("Im gewählten Gebiet gibt es keine simulierten Gebäude; gezeigt wird das ganze Fallstudiengebiet.")
-        groups, values = run("", "")
     rows = []
     for g in groups:
         sim, est, peak = float(g.sim or 0), float(g.est or 0), float(g.peak or 0)
@@ -1885,7 +1884,7 @@ def building_scenario_demand(db: Session, bbox: str | None, polygon: dict | None
               field("with_measures_max_mwh_a", "quantitative", "mit Maßnahmen max", "MWh/a"),
               field("saving_mwh_a", "quantitative", "Einsparung", "MWh/a"),
               field("saving_pct", "quantitative", "Einsparung", "%")]
-    notes = [f"Ohne die Maßnahmen: {cooling.label(sc_without)}. Mit: {cooling.label(sc_with)}. Annahmen, keine Simulation."]
+    notes = [f"Ohne die Maßnahmen: {cooling.label(sc_without)}. Mit: {cooling.label(sc_with)}. {cooling.BASIS}"]
     if labels:
         notes.append("Maßnahmen: " + "; ".join(f"{l.label} {l.cool_pct_std:+.0f} % ({l.cool_pct_min:+.0f} bis "
                                                    f"{l.cool_pct_max:+.0f} %)" for l in labels)
@@ -2016,7 +2015,7 @@ def line_density(db: Session, bbox: str | None, polygon: dict | None = None, *, 
     if median.m is not None:
         notes.append(f"Median im Gebiet {round(median.m)} kWh/(m·a), Gesamtmittel {round(median.mean)} kWh/(m·a).")
     notes.append("Je höher die Liniendichte, desto günstiger für ein Netz; eine Wirtschaftlichkeitsprüfung ersetzt "
-                 "das nicht." + (" Kältewerte sind Annahmen (Mockup), keine Simulation." if carrier == "cooling"
+                 "das nicht." + (" Kältewerte: Gebäudesimulation 2024, sonst Kennwerte." if carrier == "cooling"
                                  else " Wärme nach EnergyMap-Werten (Heizung + Warmwasser)."))
     sources = ["street_network", "energymap_heating" if carrier == "heat" else "cooling_mockup"]
     fr = frame("features",

@@ -67,9 +67,10 @@ emc.param_building pb (pb.bldg_uuid = b.uuid): "Year of construction" (Baujahr a
   Kindertagesstaette und sonstige Betreuungsgebaeude'), "Heated area" (beheizte Fläche m²). Spaltennamen in "".
 emp.emblive e (e.uuid = b.uuid): street_name (Adresse), postcode, year_of_construction, cons_c1r1 (Heizwärmebedarf kWh/a,
   EnergyMap-Simulation, klimabereinigt).
-core_bldg.cooling_base_building cb (cb.uuid = b.uuid): Kältebedarf je Gebäude 2025 OHNE Klimawandel und Maßnahmen,
-  Annahme aus Kennwerten je Gebäudefunktion und Baualter (keine Simulation, keine Messung): kwh_std (Hauptwert kWh/a),
-  kwh_min, kwh_max (Spanne), kwh_m2a_std (spezifisch, kWh/(m²·a)), ngf_m2 (Nettogrundfläche), cooling_group (Nutzungsgruppe),
+core_bldg.cooling_base_building cb (cb.uuid = b.uuid): Kältebedarf je Gebäude OHNE Klimawandel und Maßnahmen.
+  source = 'simulation': Gebäudesimulation SimStadt + EnergyPlus, Wetterjahr 2024 (keine Spanne: kwh_min = kwh_std = kwh_max);
+  source = 'kennwert': Schätzung je Gebäudefunktion und Baualter (keine Messung). Spalten: kwh_std (Hauptwert kWh/a),
+  kwh_min, kwh_max (Spanne), kwh_m2a_std (spezifisch, kWh/(m²·a)), ref_area_m2 (Bezugsfläche von kwh_m2a_std), ngf_m2 (Nettogrundfläche), cooling_group (Nutzungsgruppe),
   age_class (Baualtersklasse), measures_apply (Maßnahmen wirken), setpoint_base_c, vlh_mean (Volllaststunden h/a),
   eer_min/eer_mean/eer_max (Leistungszahl einer Kälteanlage).
   Kältebedarf in einem Szenario = cb.kwh_std * core_bldg.f_climate_factor('<gering|mittel|stark>', <Jahr 2025–2050>, 'cool')
@@ -93,8 +94,8 @@ core_bldg.building_ownership (uuid): owner_class (Grundstück des Landes Berlin)
 core_bldg.pv_potential_building (uuid): potential_kwp. core_bldg.pv_installed_building (uuid): installed_kwp.
 core_bldg.data_center_building (uuid): Rechenzentren (OpenStreetMap/PeeringDB, unvollständig), names, operators.
 core_bldg.building_monument (uuid): is_baudenkmal.
-core_bldg.v_cooling_simulated (bldg_uuid): simulierter Kältebedarf (SimStadt, nur Fallstudie Charlottenburg):
-  yearly_cooling_kwh, peak_cooling_kw.
+core_bldg.v_cooling_simulated (bldg_uuid): simulierter Kältebedarf 2024 ganz Berlin (SimStadt + EnergyPlus):
+  yearly_cooling_kwh, peak_cooling_kw, heated_area_m2, specific_cooling_kwh_m2.
 core_bldg.usage_cooling_profile: usage_zone_type, pct_01 … pct_12 (Anteil des Jahresbedarfs je Monat in %).
 core_base.cooling_network: bestehende Kältenetze (name, operator, capacity_mw, plant_geom, area_geom).
 core_base.climate_area: Stadtklima-Flächen (kind, pet14h, t2m04h, rating, geom).
