@@ -1342,6 +1342,11 @@ def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None
         return groups, values
 
     groups, values = run(join, where_area)
+    if case_study and not groups and not whole_case_study:
+        # the map view may miss the small case study area: show all of it instead of an empty answer
+        groups, values = run("", (" AND ST_Intersects(b.geom, (SELECT region FROM core_bldg.simulation_run "
+                                  "WHERE name = 'fallstudie_ernst_reuter_platz_2025'))"))
+        notes.append("Im gewählten Gebiet gibt es keine simulierten Gebäude; gezeigt wird das ganze Fallstudiengebiet.")
     rows = []
     for g in groups:
         sim, est, peak = float(g.sim or 0), float(g.est or 0), float(g.peak or 0)
