@@ -472,6 +472,9 @@ SIMULATED_COOLING_SCHEMA = {
         "whole_case_study": {"type": "boolean",
                              "description": "true = the whole simulated case study area regardless of the map view "
                                             "('im Fallstudiengebiet', 'im simulierten Gebiet')."},
+        "year": {"type": "integer", "enum": [2024, 2025],
+                 "description": "Weather year. 2024 (default) = Berlin-wide simulation. 2025 = the HfT Stuttgart case "
+                                "study around Ernst-Reuter-Platz only; set 2025 whenever the user asks for 2025."},
     },
 }
 
@@ -661,7 +664,8 @@ TOOLS = [
             "Simulated cooling demand (SimStadt + EnergyPlus building simulation of all of Berlin, weather year 2024) of "
             "the buildings in the area, per building function or construction period: annual demand, specific demand, "
             "peak cooling load, full-load hours, next to the assumption-based estimate for the same buildings; the "
-            "buildings coloured on the map. Without scenario factors. Use for "
+            "buildings coloured on the map. For the year 2025 (year=2025) it returns the HfT Stuttgart case study "
+            "around Ernst-Reuter-Platz. Without scenario factors. Use for "
             "'simulierter Kältebedarf', 'Simulationsergebnisse', 'Kühllast', 'wie gut passt die Annahme zur Simulation'."
         ),
         "input_schema": SIMULATED_COOLING_SCHEMA,
@@ -1289,6 +1293,15 @@ def color_buildings(db: Session, bbox: str | None, polygon: dict | None = None, 
 MAX_SIMULATED_COLOURED = 20000
 
 
+# HfT case study (weather year 2025): the newest run of that name, several LoD2 parts of one map building summed
+_CASE_STUDY_SIM = """(SELECT bldg_uuid, sum(heated_area_m2) AS heated_area_m2, sum(peak_cooling_kw) AS peak_cooling_kw,
+        sum(yearly_cooling_kwh) AS yearly_cooling_kwh
+    FROM core_bldg.cooling_simulated_building
+    WHERE bldg_uuid IS NOT NULL AND run_id = (SELECT max(run_id) FROM core_bldg.simulation_run
+                                              WHERE name LIKE 'fallstudie_ernst_reuter_platz_2025%')
+    GROUP BY bldg_uuid)"""
+
+
 def simulated_notes(db: Session) -> list[str]:
     """Where the simulated cooling demand comes from and how many buildings it covers."""
     n = db.execute(text("SELECT count(*) FROM core_bldg.building_simulation_2024 WHERE plausible")).scalar()
@@ -1297,7 +1310,7 @@ def simulated_notes(db: Session) -> list[str]:
 
 
 def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None, *, group_by: str = "building_function",
-                      whole_case_study: bool = False, **_) -> dict:
+                      whole_case_study: bool = False, year: int | None = None, **_) -> dict:
     """Simulated cooling demand (HfT Stuttgart, SimStadt + EnergyPlus) of the buildings in the area, per group, next to
     the assumption-based estimate (2025, no measures) for the same buildings; the buildings coloured on the map."""
     grp_sql, grp_field = SIMULATED_GROUPS.get(group_by, SIMULATED_GROUPS["building_function"])
@@ -1308,16 +1321,23 @@ def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None
     else:
         join, where_area = _area_sql(params, bbox, polygon, None, None, False)
     kw = " LEFT JOIN core_bldg.cooling_base_building_kennwert kw ON kw.uuid = b.uuid "
-    notes = simulated_notes(db)
+    case_study = str(year) == "2025"
+    base = _BASE_SIM
+    if case_study:
+        base = _BASE + f"    LEFT JOIN {_CASE_STUDY_SIM} csim ON csim.bldg_uuid = b.uuid\n"
+        notes = ["Simulierter Kältebedarf (wenn Solltemperaturen eingehalten): SimStadt + EnergyPlus, Wetterjahr 2025, "
+                 "Fallstudie Ernst-Reuter-Platz (HfT Stuttgart)."]
+    else:
+        notes = simulated_notes(db)
 
     def run(join, where_area):
         groups = db.execute(text(f"""
             SELECT {grp_sql} AS g, count(*) AS n, sum(csim.yearly_cooling_kwh) AS sim, sum(csim.heated_area_m2) AS area,
                    sum(csim.peak_cooling_kw) AS peak, sum(kw.kwh_std) AS est
-            {_BASE_SIM} {kw} {join} WHERE csim.bldg_uuid IS NOT NULL {where_area}
+            {base} {kw} {join} WHERE csim.bldg_uuid IS NOT NULL {where_area}
             GROUP BY 1 ORDER BY sim DESC"""), params).all()
         values = db.execute(text(f"""
-            SELECT b.uuid, csim.yearly_cooling_kwh AS v {_BASE_SIM} {join}
+            SELECT b.uuid, csim.yearly_cooling_kwh AS v {base} {join}
             WHERE csim.bldg_uuid IS NOT NULL {where_area} ORDER BY v DESC LIMIT {MAX_SIMULATED_COLOURED}"""), params).all()
         return groups, values
 
@@ -1349,11 +1369,13 @@ def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None
                              field("cooling_peak_kw", "quantitative", "Kühllast simuliert", "kW"),
                              field("full_load_hours", "quantitative", "Volllaststunden", "h/a"),
                              field("cooling_estimate_mwh", "quantitative", "Kältebedarf Kennwert-Annahme", "MWh/a")],
-               rows, ["simstadt_hft", "cooling_mockup"], total=len(rows),
-               query={"group_by": group_by, "whole_case_study": whole_case_study or None}, notes=notes)
+               rows, ["simstadt_hft_2025" if case_study else "simstadt_hft", "cooling_mockup"], total=len(rows),
+               query={"group_by": group_by, "whole_case_study": whole_case_study or None,
+                      "year": 2025 if case_study else None}, notes=notes)
     fr["geo"] = True
-    return {"layer": "building_values_cool", "geojson": {"type": "FeatureCollection", "features": features},
-            "frame": fr, "summary_for_llm": {"buildings": n, "simulated_mwh_a": round(sim_t / 1000),
+    return {"layer": "building_values_cool",
+            "geojson": {"type": "FeatureCollection", "features": features, "legend_unit": "kWh/a"},
+            "frame": fr, "summary_for_llm": {"weather_year": 2025 if case_study else 2024, "buildings": n, "simulated_mwh_a": round(sim_t / 1000),
                                              "specific_kwh_m2a": round(sim_t / area_t, 1) if area_t else None,
                                              "peak_kw": round(peak_t), "estimate_mwh_a": round(est_t / 1000),
                                              "groups": rows[:12], "notes": notes}}

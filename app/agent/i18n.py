@@ -499,6 +499,10 @@ PATTERNS = [
                 r"Berlin \((\d+) Gebäude mit plausiblem Ergebnis\); Bezugsfläche aus dem Gebäudevolumen, keine Nettogrundfläche\.$"),
      lambda m: "Simulated cooling demand (if set-point temperatures are kept): SimStadt + EnergyPlus, weather year 2024, all of "
                f"Berlin ({m.group(1)} buildings with a plausible result); reference area from the building volume, not net floor area."),
+    (re.compile(r"^Simulierter Kältebedarf \(wenn Solltemperaturen eingehalten\): SimStadt \+ EnergyPlus, Wetterjahr 2025, "
+                r"Fallstudie Ernst-Reuter-Platz \(HfT Stuttgart\)\.$"),
+     lambda m: "Simulated cooling demand (if set-point temperatures are kept): SimStadt + EnergyPlus, weather year 2025, "
+               "case study Ernst-Reuter-Platz (HfT Stuttgart)."),
     (re.compile(r"^Gesamt (\d+) Gebäude: simuliert ([\d.,]+) MWh/a \(([\d.,]+) kWh/\(m²·a\) bezogen auf die beheizte "
                 r"Fläche\), Kühllast ([\d.,]+) kW, ([\d.,]+) Volllaststunden; Kennwert-Annahme für dieselben Gebäude "
                 r"([\d.,]+) MWh/a\.$"),
