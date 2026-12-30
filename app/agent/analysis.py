@@ -1315,6 +1315,9 @@ def simulated_cooling(db: Session, bbox: str | None, polygon: dict | None = None
     the assumption-based estimate (2025, no measures) for the same buildings; the buildings coloured on the map."""
     grp_sql, grp_field = SIMULATED_GROUPS.get(group_by, SIMULATED_GROUPS["building_function"])
     params: dict = {}
+    # 2025 exists for the case study only: without a drawn area mean all of it, not the part in the map view
+    if str(year) == "2025" and not polygon:
+        whole_case_study = True
     if whole_case_study:
         join, where_area = "", (" AND ST_Intersects(b.geom, (SELECT region FROM core_bldg.simulation_run "
                                 "WHERE name = 'fallstudie_ernst_reuter_platz_2025'))")
