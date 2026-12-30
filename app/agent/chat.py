@@ -268,6 +268,10 @@ def _for_llm(result: dict, lang: str = "de") -> dict:
     if "kind" not in result and isinstance(result.get("frame"), dict):  # frame + map layer, no own summary
         result = result["frame"]
     if "kind" in result:
+        if result["kind"] == "series":
+            # the consumption of today's detected units next to a time course was told as its starting point ("today's
+            # demand"), which doubled the increase; the note stays in the answer's notes for the reader
+            result = {**result, "notes": [n for n in result["notes"] if not n.startswith("Abgleich:")]}
         # on the English page the model must see English category values and notes, or it quotes them in German
         result = localize(result, lang)
         en = (lang or "de").lower().startswith("en")
@@ -402,6 +406,11 @@ def _no_false_map_claim(reply: str, lang: str = "de") -> str:
     note = ("The map was not changed for this answer." if en else
             "Die Karte habe ich bei dieser Antwort nicht ver채ndert.")
     return f"{text}\n\n{note}" if text else note
+
+
+def _claims_map(reply: str) -> bool:
+    """A statement (not a question back to the user) that the map is coloured or shows the result."""
+    return any(_MAP_CLAIM.search(x) and not x.rstrip().endswith("?") for x in re.split(r"(?<=[.!?])\s+", reply or ""))
 
 
 def _empty_reply(frame: dict | None, lang: str = "de") -> str:
@@ -572,6 +581,10 @@ _FIGURE = re.compile(r"(\d[\d.,]*)\s*(?:[kMGT]Wh|[kMG]W\b|kWp|째C|%|Prozent|Geb�
 _NUDGE = ("Du hast Zahlen genannt, ohne ein Werkzeug aufzurufen. Solche Zahlen sind erfunden. Rufe jetzt das passende "
           "Werkzeug auf. Gibt es keins, rufe report_missing_data auf. Nenne keine Zahl, die nicht aus einem "
           "Werkzeugergebnis stammt.")
+# the same for a map: "Buildings with higher cooling demand are coloured darker." without any tool call (K42, English)
+_NUDGE_MAP = ("Du hast geschrieben, die Karte sei eingef채rbt oder zeige das Ergebnis, hast aber kein Werkzeug aufgerufen. "
+              "Die Karte ist unver채ndert. Rufe jetzt das passende Werkzeug auf, f체r die Verteilung eines Werts im Gebiet "
+              "color_buildings. Braucht die Frage keine Daten, antworte ohne Aussage 체ber die Karte.")
 _NO_DATA_REPLY = {
     "de": "Dazu kann ich gerade keine berechneten Werte liefern. Stell die Frage bitte noch einmal etwas konkreter, "
           "zum Beispiel mit Gebiet oder Geb채udeart.",
@@ -635,12 +648,14 @@ def _run_chat_ollama(db: Session, message: str, bbox: str, polygon: dict | None,
 
             if not tool_calls:
                 reply = (msg.content or "").strip()
-                if not called_tool and _invented_numbers(reply, history):
+                numbers = not called_tool and _invented_numbers(reply, history)
+                # only for a first question: later ones may refer to the map of an earlier answer
+                if numbers or (not called_tool and not history and _claims_map(reply)):
                     if not nudged:
                         # Paket B (K55, K65, E06 ...): figures without any tool call were made up. Ask once more.
                         nudged = True
                         messages += [{"role": "assistant", "content": reply},
-                                     {"role": "user", "content": _NUDGE}]
+                                     {"role": "user", "content": _NUDGE if numbers else _NUDGE_MAP}]
                         continue
                     reply = _NO_DATA_REPLY[lang if lang in _NO_DATA_REPLY else "de"]
                 return {"reply": reply, "geojson": geojson_result, "layer": layer_result,

@@ -1166,6 +1166,17 @@ def cooling_scenarios(db: Session, bbox: str | None, polygon: dict | None = None
     notes = []
     if compare == "years":
         yrs = sorted({max(2025, min(int(y), 2050)) for y in (years or range(2025, 2051, 5))})
+    if compare == "years" and len(yrs) == 1:
+        # one year is no development ("Welchen Kühlbedarf wird Pankow 2045 haben?", K46): one number with its range
+        base = {**base, "year": yrs[0]}
+        query["year"] = yrs[0]
+        v = values(base)
+        rows = [{"value": v["std"], "value_min": v["min"], "value_max": v["max"]}]
+        fields = [field("value", "quantitative", label, "MWh/a"), field("value_min", "quantitative", f"{label} – min", "MWh/a"),
+                  field("value_max", "quantitative", f"{label} – max", "MWh/a")]
+        kind = "aggregate"
+        notes.append(cooling.note(base))
+    elif compare == "years":
         climates = [climate] if climate in cooling.CLIMATES else list(cooling.CLIMATES)
         rows = []
         for cl in climates:

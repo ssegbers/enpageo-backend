@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .agent.chat import _clean_note, allowed_models, run_chat
-from .agent.i18n import localize, localize_geojson, localize_view
+from .agent.i18n import localize, localize_geojson, localize_legend, localize_view
 from .agent.presentation import CHOOSERS, choose
 from .agent import cooling
 from .agent.tools import execute_tool
@@ -939,6 +939,7 @@ def kataster(req: KatasterRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=str(err))
     out["ranking"] = localize(out["ranking"], req.lang)
     out["geojson"] = localize_geojson(out["geojson"], req.lang)
+    out["legend"] = localize_legend(out["legend"], req.lang)
     out["notes"] = [_clean_note(n) for n in out["notes"]]
     return out
 

@@ -85,6 +85,13 @@ EXACT = {
     "Variante": "Variant", "ohne Sanierungen": "without retrofits", "mit Sanierungspfad": "with retrofit path",
     "sanierte Gebäude": "Retrofitted buildings",
     # field labels
+    # legend titles of the standard cadastre (kataster.py)
+    "Kältestrom (Schätzung, erkannte Anlagen)": "Cooling electricity (estimate, detected units)",
+    "Deckungsgrad: bilanzierter Verbrauch der erkannten Anlagen je Kältebedarf":
+        "Coverage: balanced consumption of detected units relative to cooling demand",
+    "Priorität (Stufe)": "Priority (level)",
+    "kühle Orte: PET 14 Uhr": "Cool places: PET 2 pm",
+    "Szenario neue Straßenbäume": "Scenario: new street trees",
     "Nutzungsart": "Usage type",
     "Bezirk": "District",
     "Baualtersklasse": "Construction period",
@@ -463,6 +470,8 @@ PATTERNS = [
                "Values are assumptions (mock-up) until the project partners simulate, not a simulation."),
     (re.compile(r"^Maßnahmen: (.+)\. Wirkungen multiplizieren sich; Kühlhäuser und Rechenzentren ausgenommen\.$"),
      lambda m: f"Measures: {_measures_en(m.group(1))}. Effects multiply; cold stores and data centres excluded."),
+    (re.compile(r"^(Einsparung A − B|Änderung B − A): (.+)$"),
+     lambda m: f"{'Saving A − B' if m.group(1).startswith('E') else 'Change B − A'}: {tr(m.group(2)).lower()}"),
     (re.compile(r"^(.+) – (min|max)$"), lambda m: f"{tr(m.group(1))} – {m.group(2)}"),
     (re.compile(r"^Entwicklung (\d{4})–(\d{4}); sonst wie (.+)\. " + _BASIS_RE + r"$"),
      lambda m: f"Development {m.group(1)}–{m.group(2)}; otherwise {_scenario_en(m.group(3))}. {_BASIS_EN}"),
@@ -658,3 +667,10 @@ def localize_geojson(gj: dict | None, lang: str | None) -> dict | None:
         feats = [{**f, "properties": {**f["properties"], "value": tr(f["properties"]["value"])}}
                  if isinstance((f.get("properties") or {}).get("value"), str) else f for f in feats]
     return {**gj, "features": feats, "color_by": {**gj["color_by"], "label": tr(gj["color_by"].get("label"))}}
+
+
+def localize_legend(legend: dict | None, lang: str | None) -> dict | None:
+    """Legend title of a cadastre layer (kataster.py) in the page language."""
+    if not legend or not (lang or "de").lower().startswith("en"):
+        return legend
+    return {**legend, "label": tr(legend.get("label"))}
